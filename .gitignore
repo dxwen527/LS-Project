@@ -1,0 +1,7 @@
+.DS_Store
+.venv/
+app_data/
+generated/
+uploads/
+__pycache__/
+*.pyc

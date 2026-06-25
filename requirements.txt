@@ -1,0 +1,8 @@
+fastapi
+httpx
+pdfplumber
+python-docx
+python-multipart
+pypdfium2
+rapidocr-onnxruntime
+uvicorn

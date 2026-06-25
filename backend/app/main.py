@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
+from .core.paths import ACCOUNTS_DB_PATH, FRONTEND_DIST
+from .features.accounts.router import create_account_router
+from .features.accounts.storage import AccountStore
+from .features.contracts.router import create_contract_router, generated_file_path
+from .features.contracts.storage import OrderStore
+from .features.reconciliation.router import router as reconciliation_router
+from .shared.files import resolve_frontend_asset
+
+
+def create_app(
+    contract_store: OrderStore | None = None,
+    frontend_dist: Path = FRONTEND_DIST,
+    accounts_db_path: Path | None = None,
+    initial_admin_password: str | None = None,
+) -> FastAPI:
+    app = FastAPI(title="隆深业务管理系统")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    account_store = AccountStore(accounts_db_path or ACCOUNTS_DB_PATH, initial_admin_password or os.getenv("INITIAL_ADMIN_PASSWORD", "admin123"))
+    account_router, require_permission, require_any_permission = create_account_router(account_store)
+    app.include_router(account_router, prefix="/api")
+    app.include_router(create_contract_router(contract_store, require_permission), prefix="/api")
+    app.include_router(reconciliation_router, prefix="/api", dependencies=[Depends(require_permission("nav_reconciliation"))])
+
+    @app.get("/downloads/{raw_name:path}")
+    def download_file(
+        raw_name: str,
+        _: object = Depends(require_any_permission("nav_contract_new", "nav_contract_history")),
+    ) -> FileResponse:
+        path = generated_file_path(raw_name)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="文件不存在")
+
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return FileResponse(path, media_type=media_type, filename=path.name)
+
+    @app.get("/{path:path}")
+    def frontend(path: str = "") -> FileResponse:
+        asset = resolve_frontend_asset(f"/{path}", frontend_dist)
+        if asset is None:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        asset_path, content_type = asset
+        return FileResponse(asset_path, media_type=content_type, headers={"Cache-Control": "no-store"})
+
+    return app
