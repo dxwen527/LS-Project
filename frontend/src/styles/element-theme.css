@@ -1,0 +1,26 @@
+:root {
+  --el-color-primary: #1f5f9f;
+  --el-color-primary-light-3: #5f8fc0;
+  --el-color-primary-light-5: #93b2d2;
+  --el-color-primary-light-7: #c7d7e8;
+  --el-color-primary-light-9: #edf4fb;
+  --el-color-primary-dark-2: #174b80;
+  --el-color-success: #0f8b6f;
+  --el-color-warning: #b7791f;
+  --el-color-danger: #c2413a;
+  --el-border-radius-base: 6px;
+  --el-font-family: Inter, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+}
+
+.el-button {
+  font-weight: 650;
+}
+
+.el-card {
+  --el-card-border-radius: 8px;
+}
+
+.el-table {
+  --el-table-header-bg-color: #f5f7fb;
+  --el-table-header-text-color: #1f2937;
+}

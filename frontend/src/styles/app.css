@@ -1,0 +1,266 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #f4f7fb;
+  color: #172033;
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+}
+
+.app-loading {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  color: #5f6b7a;
+}
+
+.login-page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px;
+  background: linear-gradient(135deg, #eef5fb 0%, #f7fbfa 48%, #eef7f4 100%);
+}
+
+.login-card {
+  width: min(420px, 100%);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 8px;
+  background: #1f5f9f;
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+
+.app-shell {
+  min-height: 100dvh;
+}
+
+.app-aside {
+  border-right: 1px solid #dbe3ee;
+  background: #10243d;
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 64px;
+  padding: 0 18px;
+  color: #fff;
+}
+
+.side-brand small,
+.page-subtitle,
+.muted {
+  color: #6b7280;
+}
+
+.side-brand small {
+  display: block;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+  border-bottom: 1px solid #dbe3ee;
+  background: #fff;
+  padding: 0 24px;
+}
+
+.app-main {
+  min-width: 0;
+  padding: 24px;
+}
+
+.page-shell {
+  max-width: 1480px;
+  margin: 0 auto;
+}
+
+.page-header {
+  margin-bottom: 18px;
+}
+
+.page-header h1 {
+  margin: 0 0 6px;
+  font-size: 24px;
+  line-height: 1.25;
+}
+
+.workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+}
+
+.section-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.fixed-parties {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 40px;
+}
+
+.party-box {
+  padding: 12px;
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.party-box strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.table-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.status-card .el-statistic {
+  margin-bottom: 12px;
+}
+
+.history-toolbar,
+.management-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.stamp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.stamp-preview {
+  display: grid;
+  width: 112px;
+  height: 112px;
+  place-items: center;
+  border: 4px solid rgba(210, 28, 28, 0.8);
+  border-radius: 999px;
+  color: rgba(210, 28, 28, 0.88);
+  font-size: 14px;
+  font-weight: 800;
+  text-align: center;
+  transform: rotate(-10deg);
+}
+
+.stamp-preview.disabled {
+  opacity: 0.32;
+  filter: grayscale(1);
+}
+
+.signature-grid,
+.preview-meta,
+.preview-notes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.permission-grid {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 16px;
+}
+
+.role-list {
+  display: grid;
+  gap: 8px;
+}
+
+.role-list .el-button {
+  justify-content: space-between;
+  width: 100%;
+}
+
+.permission-groups {
+  display: grid;
+  gap: 14px;
+}
+
+.permission-group {
+  padding: 14px;
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+  background: #fff;
+}
+
+@media (max-width: 1024px) {
+  .workbench-grid,
+  .permission-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-main {
+    padding: 16px;
+  }
+
+  .app-aside {
+    width: 76px !important;
+  }
+
+  .side-brand div {
+    display: none;
+  }
+
+  .fixed-parties,
+  .signature-grid,
+  .preview-meta,
+  .preview-notes {
+    grid-template-columns: 1fr;
+  }
+}

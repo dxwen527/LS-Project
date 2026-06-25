@@ -1,0 +1,113 @@
+<template>
+  <el-container class="app-shell">
+    <el-aside class="app-aside" width="248px">
+      <div class="side-brand">
+        <span class="brand-mark">LS</span>
+        <div>
+          <strong>隆深业务管理系统</strong>
+          <small>Business Console</small>
+        </div>
+      </div>
+      <el-menu
+        :default-active="activeKey"
+        background-color="#10243d"
+        text-color="rgba(255,255,255,.74)"
+        active-text-color="#ffffff"
+        unique-opened
+        @select="handleSelect"
+      >
+        <el-sub-menu v-if="showContracts" index="contract">
+          <template #title><el-icon><Document /></el-icon><span>合同管理</span></template>
+          <el-menu-item v-if="can('nav_contract_new')" index="contract:new">新建合同</el-menu-item>
+          <el-menu-item v-if="can('nav_contract_history')" index="contract:history">历史订单</el-menu-item>
+        </el-sub-menu>
+        <el-menu-item v-if="can('nav_reconciliation')" index="reconciliation">
+          <el-icon><DataAnalysis /></el-icon><span>对账管理</span>
+        </el-menu-item>
+        <el-sub-menu v-if="showAccounts" index="accounts">
+          <template #title><el-icon><Setting /></el-icon><span>账号管理</span></template>
+          <el-menu-item v-if="can('nav_accounts_users')" index="accounts:users">用户管理</el-menu-item>
+          <el-menu-item v-if="can('nav_accounts_roles')" index="accounts:roles">角色管理</el-menu-item>
+          <el-menu-item v-if="can('nav_accounts_permissions')" index="accounts:permissions">权限管理</el-menu-item>
+        </el-sub-menu>
+      </el-menu>
+    </el-aside>
+
+    <el-container>
+      <el-header class="app-header">
+        <div>
+          <strong>{{ title }}</strong>
+          <div class="page-subtitle">{{ subtitle }}</div>
+        </div>
+        <el-dropdown>
+          <el-button text>
+            {{ user.name }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item disabled>{{ user.role_name }}</el-dropdown-item>
+              <el-dropdown-item divided @click="$emit('logout')">退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </el-header>
+      <el-main class="app-main">
+        <slot />
+      </el-main>
+    </el-container>
+  </el-container>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue';
+import { ArrowDown, DataAnalysis, Document, Setting } from '@element-plus/icons-vue';
+import type { AccountUser } from '../api/accounts';
+import { canAccess } from '../composables/usePermissions';
+
+const props = defineProps<{
+  user: AccountUser;
+  activeModule: 'contract' | 'reconciliation' | 'accounts';
+  contractView: 'new' | 'history';
+  accountView: 'users' | 'roles' | 'permissions';
+}>();
+
+const emit = defineEmits<{
+  navigateContract: [view: 'new' | 'history'];
+  navigateReconciliation: [];
+  navigateAccount: [view: 'users' | 'roles' | 'permissions'];
+  logout: [];
+}>();
+
+const showContracts = computed(() => can('nav_contract_new') || can('nav_contract_history'));
+const showAccounts = computed(() => can('nav_accounts_users') || can('nav_accounts_roles') || can('nav_accounts_permissions'));
+const activeKey = computed(() => {
+  if (props.activeModule === 'contract') return `contract:${props.contractView}`;
+  if (props.activeModule === 'accounts') return `accounts:${props.accountView}`;
+  return 'reconciliation';
+});
+
+const title = computed(() => {
+  if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建合同' : '历史订单管理';
+  if (props.activeModule === 'reconciliation') return '对账管理';
+  return ({ users: '用户管理', roles: '角色管理', permissions: '权限管理' } as const)[props.accountView];
+});
+
+const subtitle = computed(() => {
+  if (props.activeModule === 'contract') return props.contractView === 'new' ? '录入订单明细并生成供应商 Word。' : '编辑、盖章并覆盖保存已生成 Word。';
+  if (props.activeModule === 'reconciliation') return '集中管理客户与供应商对账流程。';
+  return '维护用户、角色和系统权限。';
+});
+
+function can(permission: string): boolean {
+  return canAccess(props.user, permission);
+}
+
+function handleSelect(index: string): void {
+  if (index === 'contract:new') emit('navigateContract', 'new');
+  if (index === 'contract:history') emit('navigateContract', 'history');
+  if (index === 'reconciliation') emit('navigateReconciliation');
+  if (index === 'accounts:users') emit('navigateAccount', 'users');
+  if (index === 'accounts:roles') emit('navigateAccount', 'roles');
+  if (index === 'accounts:permissions') emit('navigateAccount', 'permissions');
+}
+</script>
