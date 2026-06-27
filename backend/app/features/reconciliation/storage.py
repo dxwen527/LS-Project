@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from .models import Supplier
+
+
+class SupplierStore:
+    def __init__(self, db_path: str | Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def list_suppliers(self) -> list[Supplier]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                FROM suppliers
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return [self._row_to_supplier(row) for row in rows]
+
+    def create_supplier(self, supplier: Supplier) -> Supplier:
+        supplier.validate_required()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO suppliers (
+                    company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    supplier.company_name,
+                    supplier.contact_name,
+                    supplier.phone,
+                    supplier.address,
+                    supplier.tax_number,
+                    supplier.account_number,
+                    supplier.bank_branch,
+                ),
+            )
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT id, created_at, company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                FROM suppliers
+                WHERE id = ?
+                """,
+                (int(cursor.lastrowid),),
+            ).fetchone()
+        return self._row_to_supplier(row)
+
+    def update_supplier(self, supplier_id: int, supplier: Supplier) -> Supplier | None:
+        supplier.validate_required()
+        with self._connect() as conn:
+            result = conn.execute(
+                """
+                UPDATE suppliers
+                SET company_name = ?,
+                    contact_name = ?,
+                    phone = ?,
+                    address = ?,
+                    tax_number = ?,
+                    account_number = ?,
+                    bank_branch = ?
+                WHERE id = ?
+                """,
+                (
+                    supplier.company_name,
+                    supplier.contact_name,
+                    supplier.phone,
+                    supplier.address,
+                    supplier.tax_number,
+                    supplier.account_number,
+                    supplier.bank_branch,
+                    supplier_id,
+                ),
+            )
+            if result.rowcount != 1:
+                return None
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT id, created_at, company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                FROM suppliers
+                WHERE id = ?
+                """,
+                (supplier_id,),
+            ).fetchone()
+        return self._row_to_supplier(row)
+
+    def delete_supplier(self, supplier_id: int) -> bool:
+        with self._connect() as conn:
+            result = conn.execute("DELETE FROM suppliers WHERE id = ?", (supplier_id,))
+            conn.commit()
+        return result.rowcount == 1
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS suppliers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    company_name TEXT NOT NULL,
+                    contact_name TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    address TEXT NOT NULL,
+                    tax_number TEXT NOT NULL DEFAULT '',
+                    account_number TEXT NOT NULL DEFAULT '',
+                    bank_branch TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.commit()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _row_to_supplier(self, row: sqlite3.Row) -> Supplier:
+        return Supplier(
+            id=row["id"],
+            created_at=row["created_at"],
+            company_name=row["company_name"],
+            contact_name=row["contact_name"],
+            phone=row["phone"],
+            address=row["address"],
+            tax_number=row["tax_number"],
+            account_number=row["account_number"],
+            bank_branch=row["bank_branch"],
+        )

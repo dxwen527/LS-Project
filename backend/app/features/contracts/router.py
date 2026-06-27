@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from fastapi import APIRouter, Body, Depends, File, UploadFile
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import JSONResponse
 
-from ...core.paths import DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX, UPLOAD_DIR
+from ...core.paths import DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX
 from ...shared.files import safe_filename
 from .generator import generate_docx, output_stem_for_draft
 from .models import GeneratedFiles, OrderDraft, OrderRecord
-from .parser import parse_order_pdf
 from .storage import OrderStore
 
 
@@ -38,23 +36,8 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
             "record": record.to_dict(),
             "draft": draft,
             "editable": record.draft is not None,
-            "message": None if record.draft else "旧记录缺少可编辑草稿，请重新上传生成后再编辑。",
+            "message": None if record.draft else "旧记录缺少可编辑草稿，请重新生成后再编辑。",
         }
-
-    @module_router.post("/parse", dependencies=[Depends(can("nav_contract_new"))])
-    async def parse_order(file: Optional[UploadFile] = File(None)) -> Any:
-        if file is None or not file.filename:
-            return JSONResponse({"error": "请上传 PDF 文件"}, status_code=400)
-
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        filename = safe_filename(file.filename)
-        upload_path = UPLOAD_DIR / filename
-        with upload_path.open("wb") as handle:
-            shutil.copyfileobj(file.file, handle)
-
-        draft = parse_order_pdf(upload_path)
-        draft.source_pdf = filename
-        return {"draft": draft.to_dict()}
 
     @module_router.post("/generate", dependencies=[Depends(can("nav_contract_new"))])
     def generate_order(payload: dict = Body(...)) -> Any:
@@ -91,7 +74,7 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
         if existing is None:
             return JSONResponse({"error": "订单不存在"}, status_code=404)
         if existing.draft is None:
-            return JSONResponse({"error": "旧记录缺少可编辑草稿，请重新上传生成后再编辑。"}, status_code=422)
+            return JSONResponse({"error": "旧记录缺少可编辑草稿，请重新生成后再编辑。"}, status_code=422)
 
         draft = OrderDraft.from_dict(payload.get("draft", {}))
         if not draft.source_pdf:

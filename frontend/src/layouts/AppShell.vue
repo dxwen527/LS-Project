@@ -18,12 +18,13 @@
       >
         <el-sub-menu v-if="showContracts" index="contract">
           <template #title><el-icon><Document /></el-icon><span>合同管理</span></template>
-          <el-menu-item v-if="can('nav_contract_new')" index="contract:new">新建合同</el-menu-item>
-          <el-menu-item v-if="can('nav_contract_history')" index="contract:history">历史订单</el-menu-item>
+          <el-menu-item v-if="can('nav_contract_new')" index="contract:new">新建加工单</el-menu-item>
+          <el-menu-item v-if="can('nav_contract_history')" index="contract:history">历史加工单</el-menu-item>
         </el-sub-menu>
-        <el-menu-item v-if="can('nav_reconciliation')" index="reconciliation">
-          <el-icon><DataAnalysis /></el-icon><span>对账管理</span>
-        </el-menu-item>
+        <el-sub-menu v-if="can('nav_reconciliation')" index="reconciliation">
+          <template #title><el-icon><DataAnalysis /></el-icon><span>采购管理</span></template>
+          <el-menu-item index="reconciliation:suppliers">供应商管理</el-menu-item>
+        </el-sub-menu>
         <el-sub-menu v-if="showAccounts" index="accounts">
           <template #title><el-icon><Setting /></el-icon><span>账号管理</span></template>
           <el-menu-item v-if="can('nav_accounts_users')" index="accounts:users">用户管理</el-menu-item>
@@ -83,18 +84,18 @@ const showAccounts = computed(() => can('nav_accounts_users') || can('nav_accoun
 const activeKey = computed(() => {
   if (props.activeModule === 'contract') return `contract:${props.contractView}`;
   if (props.activeModule === 'accounts') return `accounts:${props.accountView}`;
-  return 'reconciliation';
+  return 'reconciliation:suppliers';
 });
 
 const title = computed(() => {
-  if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建合同' : '历史订单管理';
-  if (props.activeModule === 'reconciliation') return '对账管理';
+  if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建加工单' : '历史加工单';
+  if (props.activeModule === 'reconciliation') return '供应商管理';
   return ({ users: '用户管理', roles: '角色管理', permissions: '权限管理' } as const)[props.accountView];
 });
 
 const subtitle = computed(() => {
-  if (props.activeModule === 'contract') return props.contractView === 'new' ? '录入订单明细并生成供应商 Word。' : '编辑、盖章并覆盖保存已生成 Word。';
-  if (props.activeModule === 'reconciliation') return '集中管理客户与供应商对账流程。';
+  if (props.activeModule === 'contract') return props.contractView === 'new' ? '录入加工明细并生成供应商 Word。' : '编辑、盖章并覆盖保存已生成 Word。';
+  if (props.activeModule === 'reconciliation') return '维护供应商公司、联系人、税号和账户信息。';
   return '维护用户、角色和系统权限。';
 });
 
@@ -105,7 +106,7 @@ function can(permission: string): boolean {
 function handleSelect(index: string): void {
   if (index === 'contract:new') emit('navigateContract', 'new');
   if (index === 'contract:history') emit('navigateContract', 'history');
-  if (index === 'reconciliation') emit('navigateReconciliation');
+  if (index === 'reconciliation:suppliers') emit('navigateReconciliation');
   if (index === 'accounts:users') emit('navigateAccount', 'users');
   if (index === 'accounts:roles') emit('navigateAccount', 'roles');
   if (index === 'accounts:permissions') emit('navigateAccount', 'permissions');

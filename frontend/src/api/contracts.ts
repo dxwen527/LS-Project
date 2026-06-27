@@ -57,10 +57,6 @@ export interface OrderRecord {
   editable?: boolean;
 }
 
-export interface ParseResponse {
-  draft: OrderDraft;
-}
-
 export interface GenerateResponse {
   generated_files: GeneratedFiles;
 }
@@ -83,14 +79,6 @@ async function readJson<T>(response: Response): Promise<T> {
     throw new Error(payload.error || '请求失败');
   }
   return payload as T;
-}
-
-// Keep every contract-related HTTP call behind this small API boundary so the
-// Vue components can stay focused on interaction state and form editing.
-export async function parseContractPdf(file: File): Promise<ParseResponse> {
-  const form = new FormData();
-  form.append('file', file);
-  return readJson<ParseResponse>(await fetch('/api/contracts/parse', { method: 'POST', body: form }));
 }
 
 export async function generateContract(draft: OrderDraft): Promise<GenerateResponse> {

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Body, Cookie, Depends, HTTPException, Response
 
@@ -14,7 +14,7 @@ SESSION_COOKIE = "ls_session"
 def create_account_router(store: AccountStore) -> tuple[APIRouter, Callable[[str], Any], Callable[..., Any]]:
     router = APIRouter(tags=["accounts"])
 
-    def current_user(session: str | None = Cookie(None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    def current_user(session: Optional[str] = Cookie(None, alias=SESSION_COOKIE)) -> dict[str, Any]:
         user = store.current_user(session)
         if user is None:
             raise HTTPException(status_code=401, detail="请先登录")
@@ -49,7 +49,7 @@ def create_account_router(store: AccountStore) -> tuple[APIRouter, Callable[[str
         return {"user": user}
 
     @router.post("/auth/logout")
-    def logout(response: Response, session: str | None = Cookie(None, alias=SESSION_COOKIE)) -> dict[str, bool]:
+    def logout(response: Response, session: Optional[str] = Cookie(None, alias=SESSION_COOKIE)) -> dict[str, bool]:
         store.end_session(session)
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}

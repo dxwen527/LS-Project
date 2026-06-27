@@ -4,15 +4,15 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 
 PERMISSION_CATALOG = [
-    {"codename": "nav_contract_new", "name": "新建合同", "kind": "menu", "group": "合同管理"},
-    {"codename": "nav_contract_history", "name": "历史订单", "kind": "menu", "group": "合同管理"},
-    {"codename": "nav_reconciliation", "name": "对账管理", "kind": "menu", "group": "对账管理"},
+    {"codename": "nav_contract_new", "name": "新建加工单", "kind": "menu", "group": "合同管理"},
+    {"codename": "nav_contract_history", "name": "历史加工单", "kind": "menu", "group": "合同管理"},
+    {"codename": "nav_reconciliation", "name": "供应商管理", "kind": "menu", "group": "采购管理"},
     {"codename": "nav_accounts_users", "name": "用户管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_roles", "name": "角色管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_permissions", "name": "权限管理", "kind": "menu", "group": "账号管理"},
@@ -273,7 +273,7 @@ class AccountStore:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(UTC)
+    return datetime.now(timezone.utc)
 
 
 def _now() -> str:

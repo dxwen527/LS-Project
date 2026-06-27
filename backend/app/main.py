@@ -7,12 +7,12 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from .core.paths import ACCOUNTS_DB_PATH, FRONTEND_DIST
+from .core.paths import ACCOUNTS_DB_PATH, FRONTEND_DIST, SUPPLIERS_DB_PATH
 from .features.accounts.router import create_account_router
 from .features.accounts.storage import AccountStore
 from .features.contracts.router import create_contract_router, generated_file_path
 from .features.contracts.storage import OrderStore
-from .features.reconciliation.router import router as reconciliation_router
+from .features.reconciliation.router import create_reconciliation_router
 from .shared.files import resolve_frontend_asset
 
 
@@ -21,6 +21,7 @@ def create_app(
     frontend_dist: Path = FRONTEND_DIST,
     accounts_db_path: Path | None = None,
     initial_admin_password: str | None = None,
+    suppliers_db_path: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="隆深业务管理系统")
     app.add_middleware(
@@ -35,7 +36,11 @@ def create_app(
     account_router, require_permission, require_any_permission = create_account_router(account_store)
     app.include_router(account_router, prefix="/api")
     app.include_router(create_contract_router(contract_store, require_permission), prefix="/api")
-    app.include_router(reconciliation_router, prefix="/api", dependencies=[Depends(require_permission("nav_reconciliation"))])
+    app.include_router(
+        create_reconciliation_router(suppliers_db_path or SUPPLIERS_DB_PATH),
+        prefix="/api",
+        dependencies=[Depends(require_permission("nav_reconciliation"))],
+    )
 
     @app.get("/downloads/{raw_name:path}")
     def download_file(

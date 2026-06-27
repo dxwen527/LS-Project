@@ -1,22 +1,20 @@
 # 隆深采购订单助手
 
-这是一个用于根据客户采购订单 PDF 生成供应商采购合同/订单的业务工具。系统支持上传客户订单 PDF，自动识别订单编号、日期、客户信息、产品明细、金额和备注，人工确认后生成可下载、可再次编辑盖章的 Word 文件。
+这是一个用于手工录入加工单明细并生成供应商采购 Word 的业务工具。系统支持填写订单编号、日期、产品明细、金额和备注，确认后生成可下载、可再次编辑盖章的 Word 文件，并提供供应商资料管理。
 
 ## 技术栈
 
 - 后端：Python 3 + FastAPI + Uvicorn
 - 前端：Vue 3 + Vite + TypeScript
 - 文档生成：python-docx
-- PDF 解析：pdfplumber、pypdfium2、rapidocr-onnxruntime
 - 数据存储：SQLite，默认路径 `app_data/orders.sqlite3`
 
 ## 已完成模块
 
-- 合同管理：上传客户采购订单 PDF，解析订单字段并生成供应商采购订单
-- 历史订单：保存生成记录，支持编辑盖章和下载已生成的 Word 文件
-- PDF/OCR 解析：支持文字型 PDF，并保留扫描件 OCR 识别能力
-- 对账管理：已预留菜单和空窗口，后续可扩展对账单导入、差异核对和结算跟进
-- 前端布局：左侧业务菜单、合同工作台、移动端自适应导航
+- 合同管理：手工录入加工单基础信息和加工明细，并生成供应商采购 Word
+- 历史加工单：保存生成记录，支持编辑盖章和下载已生成的 Word 文件
+- 采购管理：在供应商管理子页面维护供应商公司名、联系人、联系电话、地址、税号、公司账户号码和开户行
+- 前端布局：左侧业务菜单、加工单工作台、移动端自适应导航
 
 ## 目录结构
 
@@ -25,9 +23,9 @@
 ├── app.py                         # FastAPI 启动入口
 ├── backend/app/
 │   ├── main.py                    # FastAPI 应用、路由注册和前端托管
-│   ├── core/paths.py              # 项目路径、上传/生成目录配置
-│   ├── features/contracts/        # 合同管理：解析、生成、存储和路由
-│   ├── features/reconciliation/   # 对账管理：预留路由
+│   ├── core/paths.py              # 项目路径、生成目录配置
+│   ├── features/contracts/        # 合同管理：生成、存储和路由
+│   ├── features/reconciliation/   # 采购管理：供应商资料路由和存储
 │   └── shared/files.py            # 文件名清洗、静态资源解析等通用工具
 ├── frontend/
 │   ├── src/                       # Vue 前端源码
@@ -56,7 +54,7 @@ python3 -m venv .venv
 docker compose up -d --build
 ```
 
-服务默认运行在 `http://服务器地址:8000`。订单数据库、上传的 PDF 和生成的 Word 会持久化在宿主机的 `app_data/` 目录。
+服务默认运行在 `http://服务器地址:8000`。订单数据库和生成的 Word 会持久化在宿主机的 `app_data/` 目录。
 
 首次启动后使用账号 `admin` 和 `INITIAL_ADMIN_PASSWORD` 的值登录。账号管理中可创建其他用户、角色并分配菜单与操作权限。
 
@@ -116,10 +114,12 @@ Vite 已配置代理，会把 `/api` 和 `/downloads` 转发到 `http://127.0.0.
 
 ## 常用接口
 
-- `GET /api/contracts/orders`：获取历史订单
-- `POST /api/contracts/parse`：上传并解析客户订单 PDF，表单字段名为 `file`
-- `POST /api/contracts/generate`：根据确认后的订单草稿生成 Word
-- `GET /api/reconciliation/status`：获取对账管理预留模块状态
+- `GET /api/contracts/orders`：获取历史加工单
+- `POST /api/contracts/generate`：根据手工录入的加工单草稿生成 Word
+- `GET /api/reconciliation/suppliers`：获取供应商列表
+- `POST /api/reconciliation/suppliers`：新增供应商
+- `PATCH /api/reconciliation/suppliers/{supplier_id}`：编辑供应商
+- `DELETE /api/reconciliation/suppliers/{supplier_id}`：删除供应商
 - `GET /downloads/{filename}`：下载生成文件
 
 ## 运行测试
@@ -141,8 +141,8 @@ npm run build
 
 运行过程中会自动创建 `app_data/` 目录：
 
-- `app_data/uploads/`：上传的客户订单 PDF
 - `app_data/generated/`：生成的 Word 文件
-- `app_data/orders.sqlite3`：历史订单数据库
+- `app_data/orders.sqlite3`：历史加工单数据库
+- `app_data/suppliers.sqlite3`：供应商数据库
 
 这些文件属于本地运行数据，可以按需备份或清理。

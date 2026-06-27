@@ -7,13 +7,15 @@
           <span class="muted">最近创建：{{ latestCreated || '暂无' }}</span>
         </div>
         <div class="toolbar-right">
-          <el-input v-model.trim="query" clearable placeholder="搜索原始订单文件或订单编号" style="width: 280px" />
+          <el-input v-model.trim="query" clearable placeholder="搜索Word文档名称或订单编号" style="width: 280px" />
           <el-button :icon="Refresh" @click="loadOrders">刷新</el-button>
         </div>
       </div>
       <el-alert v-if="message" :title="message.text" :type="message.kind === 'ok' ? 'success' : 'warning'" show-icon :closable="false" />
       <el-table :data="paginatedOrders" border stripe style="margin-top: 12px">
-        <el-table-column prop="source_pdf" label="原始订单文件" min-width="180" />
+        <el-table-column label="Word文档名称" min-width="180">
+          <template #default="{ row }">{{ displayOrderName(row) }}</template>
+        </el-table-column>
         <el-table-column prop="order_number" label="订单编号" min-width="150" />
         <el-table-column prop="created_at" label="创建时间" min-width="170" />
         <el-table-column prop="total_amount" label="合计金额" width="120" align="right" />
@@ -38,7 +40,7 @@
       />
     </el-card>
 
-    <el-dialog v-model="editorOpen" title="编辑合同并保存 Word" width="88%" top="5vh">
+    <el-dialog v-model="editorOpen" title="编辑加工单并保存 Word" width="88%" top="5vh">
       <template v-if="editingDraft">
         <div class="stamp-row">
           <el-switch v-model="applyBuyerStamp" active-text="采购方盖章" inactive-text="不盖章" />
@@ -93,7 +95,7 @@ const pageSize = 10;
 const filteredOrders = computed(() => {
   const keyword = query.value.toLowerCase();
   if (!keyword) return orders.value;
-  return orders.value.filter((order) => `${order.source_pdf} ${order.order_number}`.toLowerCase().includes(keyword));
+  return orders.value.filter((order) => `${displayOrderName(order)} ${order.source_pdf} ${order.order_number}`.toLowerCase().includes(keyword));
 });
 const latestCreated = computed(() => orders.value[0]?.created_at || '');
 const paginatedOrders = computed(() => filteredOrders.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize));
@@ -102,10 +104,15 @@ watch(query, () => { currentPage.value = 1; });
 
 function normalizeDraftDates(current: OrderDraft): OrderDraft {
   current.header.contract_title ||= '委外加工订单';
-  current.output_filename ||= current.source_pdf?.replace(/\.[^.]+$/, '') || current.header.order_number;
+  current.output_filename ||= current.source_pdf?.replace(/\.[^.]+$/, '') || current.generated_files.docx?.split('/').pop()?.replace(/\.docx$/, '') || current.header.order_number;
   current.header.buyer_signature_date ||= current.header.order_date;
   current.header.supplier_signature_date ||= '';
   return current;
+}
+
+function displayOrderName(order: OrderRecord): string {
+  const docxName = order.generated_files.docx?.split('/').pop()?.replace(/\.docx$/, '');
+  return docxName || order.source_pdf?.replace(/\.[^.]+$/, '') || order.order_number || '-';
 }
 
 function updateHeaderDate(field: 'order_date' | 'buyer_signature_date' | 'supplier_signature_date', value: string): void {
@@ -124,7 +131,7 @@ async function loadOrders(): Promise<void> {
     currentPage.value = 1;
   } catch (error) {
     orders.value = [];
-    message.value = { text: error instanceof Error ? error.message : '历史订单加载失败', kind: 'warn' };
+    message.value = { text: error instanceof Error ? error.message : '历史加工单加载失败', kind: 'warn' };
   }
 }
 
@@ -134,7 +141,7 @@ async function openEditor(order: OrderRecord): Promise<void> {
   try {
     const response = await loadOrderDetail(order.id);
     if (!response.editable || !response.draft) {
-      message.value = { text: response.message || '旧记录缺少可编辑草稿，请重新上传生成后再编辑。', kind: 'warn' };
+      message.value = { text: response.message || '旧记录缺少可编辑草稿，请重新生成后再编辑。', kind: 'warn' };
       return;
     }
     editingOrder.value = response.record;
@@ -142,7 +149,7 @@ async function openEditor(order: OrderRecord): Promise<void> {
     applyBuyerStamp.value = true;
     editorOpen.value = true;
   } catch (error) {
-    message.value = { text: error instanceof Error ? error.message : '订单详情加载失败', kind: 'warn' };
+    message.value = { text: error instanceof Error ? error.message : '加工单详情加载失败', kind: 'warn' };
   }
 }
 

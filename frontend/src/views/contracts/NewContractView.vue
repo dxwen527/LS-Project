@@ -65,7 +65,7 @@ async function submit(): Promise<void> {
     recalculate();
     syncDatesBeforeSubmit();
     await generateContract(draft.value);
-    ElMessage.success('Word 已生成并保存到历史订单。');
+    ElMessage.success('Word 已生成并保存到历史加工单。');
     emit('contract-created');
   } catch (error) {
     message.value = { text: error instanceof Error ? error.message : '生成失败', kind: 'warn' };

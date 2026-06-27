@@ -87,7 +87,27 @@ class AccountAuthenticationTest(unittest.TestCase):
             client = self._client(tmpdir)
             self.assertEqual(client.post("/api/auth/login", json={"username": "history", "password": "history-password"}).status_code, 200)
             self.assertEqual(client.get("/api/contracts/orders").status_code, 200)
-            self.assertEqual(client.post("/api/contracts/parse").status_code, 403)
+            self.assertEqual(client.post("/api/contracts/generate", json={"draft": {}}).status_code, 403)
+
+    def test_supplier_management_permission_catalog_and_access(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+            admin = self._client(tmpdir)
+            self._admin_login(admin)
+            catalog = admin.get("/api/accounts/permissions/catalog").json()["items"]
+            reconciliation = next(item for item in catalog if item["codename"] == "nav_reconciliation")
+            self.assertEqual(reconciliation["name"], "供应商管理")
+            self.assertEqual(reconciliation["group"], "采购管理")
+
+            role_id = admin.post("/api/accounts/roles", json={"name": "供应商查看", "is_active": True}).json()["role"]["id"]
+            admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_contract_history"]})
+            admin.post(
+                "/api/accounts/users",
+                json={"username": "supplierless", "password": "supplierless-password", "name": "无供应商权限", "role_id": role_id},
+            )
+
+            client = self._client(tmpdir)
+            self.assertEqual(client.post("/api/auth/login", json={"username": "supplierless", "password": "supplierless-password"}).status_code, 200)
+            self.assertEqual(client.get("/api/reconciliation/suppliers").status_code, 403)
 
 
 if __name__ == "__main__":

@@ -91,15 +91,14 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(index_response.headers["cache-control"], "no-store")
             self.assertEqual(asset_response.headers["cache-control"], "no-store")
 
-    def test_parse_order_without_file_keeps_legacy_error_shape(self):
+    def test_pdf_parse_endpoint_is_removed(self):
         with TemporaryDirectory() as tmpdir:
             client = TestClient(create_app(frontend_dist=Path(tmpdir) / "dist"))
             self._login(client)
 
             response = client.post("/api/contracts/parse")
 
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(response.json(), {"error": "请上传 PDF 文件"})
+            self.assertEqual(response.status_code, 405)
 
     def test_preview_order_returns_word_without_saving_history(self):
         with TemporaryDirectory() as tmpdir:
@@ -130,7 +129,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                         "remark": "预览备注",
                         "package_remark": "预览包装",
                         "total_amount": "4950.00",
-                        "source_pdf": "preview-source.pdf",
+                        "output_filename": "preview-source",
                     }
                 },
             )
@@ -141,7 +140,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertIn("preview", payload["generated_files"]["docx"])
             self.assertEqual(store.list_orders(), [])
 
-    def test_generate_order_names_files_from_source_pdf_and_saves_editable_draft(self):
+    def test_generate_order_names_files_from_output_filename_and_saves_editable_draft(self):
         with TemporaryDirectory() as tmpdir:
             store = OrderStore(Path(tmpdir) / "orders.sqlite3")
             output_dir = Path(tmpdir) / "generated"
@@ -151,7 +150,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
 
                 response = client.post(
                     "/api/contracts/generate",
-                    json={"draft": self._draft_payload(order_number="PO-NOT-FILENAME", source_pdf="客户订单 文件A.pdf")},
+                    json={"draft": self._draft_payload(order_number="PO-NOT-FILENAME", output_filename="客户订单 文件A")},
                 )
 
             self.assertEqual(response.status_code, 200)
@@ -165,7 +164,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(detail.status_code, 200)
             detail_payload = detail.json()
             self.assertTrue(detail_payload["editable"])
-            self.assertEqual(detail_payload["draft"]["source_pdf"], "客户订单 文件A.pdf")
+            self.assertEqual(detail_payload["draft"]["output_filename"], "客户订单 文件A")
             self.assertEqual(detail_payload["draft"]["header"]["order_number"], "PO-NOT-FILENAME")
 
     def test_generate_order_can_name_word_file_for_manual_orders(self):
@@ -238,7 +237,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                             ],
                             "remark": "BOE4.3incell；IC：ST7102-G5；上防静电下光片；全贴合盖板；注意是新盖板",
                             "package_remark": "",
-                            "source_pdf": "新模板.pdf",
+                            "output_filename": "新模板",
                         }
                     },
                 )
@@ -293,7 +292,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                                 }
                             ],
                             "remark": "BOE4.3incell；IC：ST7102-G5；上防静电下光片；全贴合盖板；注意是新盖板",
-                            "source_pdf": "紧凑表格.pdf",
+                            "output_filename": "紧凑表格",
                         }
                     },
                 )
@@ -366,7 +365,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                                 }
                             ],
                             "remark": "BOE4.3incell；IC：ST7102-G5；上防静电下光片；全贴合盖板；注意是新盖板",
-                            "source_pdf": "左右排列.pdf",
+                            "output_filename": "左右排列",
                         }
                     },
                 )
@@ -411,7 +410,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                                 }
                             ],
                             "remark": "BOE4.3incell；IC：ST7102-G5；上防静电下光片；全贴合盖板；注意是新盖板",
-                            "source_pdf": "一页版式.pdf",
+                            "output_filename": "一页版式",
                         }
                     },
                 )
@@ -475,7 +474,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                 ],
                 remark="盖章前备注",
                 total_amount="4950.00",
-                source_pdf="盖章测试.pdf",
+                output_filename="盖章测试",
             )
             with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
                 client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist"))
@@ -492,7 +491,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             payload = response.json()
             self.assertEqual(payload["record"]["generated_files"]["docx"], "/downloads/盖章测试.docx")
-            self.assertEqual(payload["record"]["source_pdf"], "盖章测试.pdf")
+            self.assertEqual(payload["record"]["source_pdf"], "")
 
             doc = Document(output_dir / "盖章测试.docx")
             signature = next(paragraph for paragraph in doc.paragraphs if paragraph.text.startswith("需方：") and "签名(盖章)" in paragraph.text)
@@ -501,7 +500,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(detail["draft"]["remark"], "盖章后备注")
             self.assertTrue(detail["editable"])
 
-    def _draft_payload(self, order_number: str = "PO-001", source_pdf: str = "source.pdf") -> dict:
+    def _draft_payload(self, order_number: str = "PO-001", output_filename: str = "source") -> dict:
         return {
             "header": {
                 "order_number": order_number,
@@ -524,7 +523,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             "remark": "测试备注",
             "package_remark": "包装备注",
             "total_amount": "4950.00",
-            "source_pdf": source_pdf,
+            "output_filename": output_filename,
         }
 
     def test_reconciliation_status_is_reserved(self):
@@ -535,7 +534,63 @@ class FastApiAppFactoryTest(unittest.TestCase):
             response = client.get("/api/reconciliation/status")
 
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json(), {"module": "对账管理", "status": "planned"})
+            self.assertEqual(response.json(), {"module": "供应商管理", "status": "ready"})
+
+    def test_supplier_management_requires_login_and_crud_persists(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            client = TestClient(create_app(frontend_dist=Path(tmpdir) / "dist", suppliers_db_path=suppliers_db))
+
+            self.assertEqual(client.get("/api/reconciliation/suppliers").status_code, 401)
+            self._login(client)
+
+            missing = client.post("/api/reconciliation/suppliers", json={"company_name": "深圳测试供应商"})
+            self.assertEqual(missing.status_code, 422)
+            self.assertEqual(missing.json()["detail"], "请填写公司名、联系人、联系电话和地址")
+
+            created = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "深圳测试供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            )
+
+            self.assertEqual(created.status_code, 200)
+            supplier = created.json()["supplier"]
+            self.assertEqual(supplier["id"], 1)
+            self.assertEqual(supplier["company_name"], "深圳测试供应商")
+            self.assertEqual(supplier["bank_branch"], "")
+
+            listed = client.get("/api/reconciliation/suppliers")
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(len(listed.json()["items"]), 1)
+
+            updated = client.patch(
+                f"/api/reconciliation/suppliers/{supplier['id']}",
+                json={
+                    "company_name": "深圳测试供应商二厂",
+                    "contact_name": "李四",
+                    "phone": "13900000000",
+                    "address": "深圳市龙岗区",
+                    "tax_number": "TAX-001",
+                    "account_number": "622200000000",
+                    "bank_branch": "开户行",
+                },
+            )
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["supplier"]["company_name"], "深圳测试供应商二厂")
+            self.assertEqual(updated.json()["supplier"]["bank_branch"], "开户行")
+
+            deleted = client.delete(f"/api/reconciliation/suppliers/{supplier['id']}")
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(deleted.json(), {"ok": True})
+            self.assertEqual(client.get("/api/reconciliation/suppliers").json()["items"], [])
 
     def test_order_header_ignores_submitted_company_info(self):
         header = OrderHeader.from_dict(
