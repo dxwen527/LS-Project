@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import shutil
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
-from ...core.paths import DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX
+from ...core.paths import ATTACHMENT_DIR, DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX
 from ...shared.files import safe_filename
 from .generator import generate_docx, output_stem_for_draft
-from .models import GeneratedFiles, OrderDraft, OrderRecord
+from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderRecord
 from .storage import OrderStore
 
 
@@ -22,9 +24,19 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
     module_router = APIRouter(prefix="/contracts", tags=["contracts"])
     can = require_permission or (lambda _: lambda: None)
 
-    @module_router.get("/orders", dependencies=[Depends(can("nav_contract_history"))])
-    def list_orders() -> dict:
-        return {"orders": [record.to_dict() for record in contract_store.list_orders()]}
+    @module_router.get("/orders")
+    def list_orders(user: dict[str, Any] = Depends(can("nav_contract_history"))) -> dict:
+        include_customer = _has_permission(user, "action_contract_view_customer")
+        include_amount = _has_permission(user, "action_contract_view_amount")
+        restricted_fields = []
+        if not include_customer:
+            restricted_fields.append("customer_name")
+        if not include_amount:
+            restricted_fields.append("total_amount")
+        return {
+            "orders": [record.to_dict(include_customer=include_customer, include_amount=include_amount) for record in contract_store.list_orders()],
+            "restricted_fields": restricted_fields,
+        }
 
     @module_router.get("/orders/{order_id}", dependencies=[Depends(can("nav_contract_history"))])
     def get_order(order_id: int) -> Any:
@@ -128,8 +140,61 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
             "generated_files": generated.__dict__,
         }
 
+    @module_router.get("/orders/{order_id}/attachments", dependencies=[Depends(can("nav_contract_history"))])
+    def list_order_attachments(order_id: int, kind: Optional[str] = None) -> Any:
+        if contract_store.get_order(order_id) is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        normalized_kind = _normalize_attachment_kind(kind) if kind else None
+        return {"items": [attachment.to_dict() for attachment in contract_store.list_attachments(order_id, normalized_kind)]}
+
+    @module_router.post("/orders/{order_id}/attachments", dependencies=[Depends(can("nav_contract_history"))])
+    async def upload_order_attachment(order_id: int, kind: str = Form("file"), file: UploadFile = File(...)) -> Any:
+        if contract_store.get_order(order_id) is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        if not file.filename:
+            return JSONResponse({"error": "请选择要上传的文件"}, status_code=422)
+
+        normalized_kind = _normalize_attachment_kind(kind)
+        ATTACHMENT_DIR.mkdir(parents=True, exist_ok=True)
+        filename = safe_filename(file.filename)
+        stored_filename = f"{order_id}-{int(time.time() * 1000)}-{filename}"
+        attachment_path = ATTACHMENT_DIR / stored_filename
+        with attachment_path.open("wb") as handle:
+            shutil.copyfileobj(file.file, handle)
+
+        attachment = contract_store.save_attachment(
+            OrderAttachment(
+                order_id=order_id,
+                kind=normalized_kind,
+                filename=filename,
+                stored_filename=stored_filename,
+            )
+        )
+        return {"attachment": attachment.to_dict()}
+
+    @module_router.delete("/orders/{order_id}/attachments/{attachment_id}", dependencies=[Depends(can("nav_contract_history"))])
+    def delete_order_attachment(order_id: int, attachment_id: int) -> Any:
+        attachment = contract_store.delete_attachment(order_id, attachment_id)
+        if attachment is None:
+            return JSONResponse({"error": "文件不存在"}, status_code=404)
+        path = ATTACHMENT_DIR / safe_filename(attachment.stored_filename)
+        if path.exists():
+            path.unlink()
+        return {"ok": True}
+
     return module_router
 
 
 def generated_file_path(raw_name: str) -> Path:
     return OUTPUT_DIR / safe_filename(raw_name)
+
+
+def _has_permission(user: dict[str, Any], codename: str) -> bool:
+    return bool(user.get("is_superuser") or codename in user.get("permissions", []))
+
+
+def _normalize_attachment_kind(kind: str | None) -> str:
+    normalized = (kind or "file").strip().lower()
+    if normalized not in {"bom", "file"}:
+        return "file"
+    return normalized

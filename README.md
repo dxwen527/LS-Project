@@ -1,6 +1,6 @@
 # 隆深采购订单助手
 
-这是一个用于手工录入加工单明细并生成供应商采购 Word 的业务工具。系统支持填写订单编号、日期、产品明细、金额和备注，确认后生成可下载、可再次编辑盖章的 Word 文件，并提供供应商资料管理。
+这是一个用于手工录入加工单明细并生成供应商采购 Word 的业务工具。系统支持填写订单编号、客户、尺寸、型号、类型、数量、交期、产品明细、金额和备注，确认后生成可下载、可再次编辑盖章的 Word 文件，并提供供应商资料、BOM 和附件管理。
 
 ## 技术栈
 
@@ -12,7 +12,7 @@
 ## 已完成模块
 
 - 合同管理：手工录入加工单基础信息和加工明细，并生成供应商采购 Word
-- 历史加工单：保存生成记录，支持编辑盖章和下载已生成的 Word 文件
+- 历史加工单：保存生成记录，支持按权限查看客户和金额，编辑盖章、下载 Word、上传 BOM 和管理附件
 - 采购管理：在供应商管理子页面维护供应商公司名、联系人、联系电话、地址、税号、公司账户号码和开户行
 - 前端布局：左侧业务菜单、加工单工作台、移动端自适应导航
 
@@ -116,6 +116,9 @@ Vite 已配置代理，会把 `/api` 和 `/downloads` 转发到 `http://127.0.0.
 
 - `GET /api/contracts/orders`：获取历史加工单
 - `POST /api/contracts/generate`：根据手工录入的加工单草稿生成 Word
+- `GET /api/contracts/orders/{order_id}/attachments?kind=bom|file`：获取加工单 BOM 或附件列表
+- `POST /api/contracts/orders/{order_id}/attachments`：上传加工单 BOM 或附件
+- `DELETE /api/contracts/orders/{order_id}/attachments/{attachment_id}`：删除加工单附件
 - `GET /api/reconciliation/suppliers`：获取供应商列表
 - `POST /api/reconciliation/suppliers`：新增供应商
 - `PATCH /api/reconciliation/suppliers/{supplier_id}`：编辑供应商
@@ -142,6 +145,7 @@ npm run build
 运行过程中会自动创建 `app_data/` 目录：
 
 - `app_data/generated/`：生成的 Word 文件
+- `app_data/attachments/`：BOM 和加工单附件
 - `app_data/orders.sqlite3`：历史加工单数据库
 - `app_data/suppliers.sqlite3`：供应商数据库
 

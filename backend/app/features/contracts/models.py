@@ -35,6 +35,12 @@ class OrderHeader:
     contract_title: str = "委外加工订单"
     order_number: str = ""
     order_date: str = ""
+    customer_name: str = ""
+    product_size: str = ""
+    product_model: str = ""
+    order_type: str = ""
+    order_quantity: str = ""
+    delivery_date: str = ""
     buyer_signature_date: str = ""
     supplier_signature_date: str = ""
     buyer_name: str = BUYER_INFO["name"]
@@ -134,8 +140,31 @@ class OrderRecord:
     id: int | None = None
     created_at: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, include_customer: bool = True, include_amount: bool = True) -> dict[str, Any]:
         data = asdict(self)
         data.pop("draft", None)
         data["editable"] = self.draft is not None
+        data["customer_name"] = self.header.customer_name if include_customer else ""
+        data["product_size"] = self.header.product_size
+        data["product_model"] = self.header.product_model
+        data["order_type"] = self.header.order_type
+        data["order_quantity"] = self.header.order_quantity
+        data["delivery_date"] = self.header.delivery_date
+        if not include_amount:
+            data["total_amount"] = ""
+        return data
+
+
+@dataclass
+class OrderAttachment:
+    order_id: int
+    kind: str
+    filename: str
+    stored_filename: str
+    id: int | None = None
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data.pop("stored_filename", None)
         return data

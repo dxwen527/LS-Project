@@ -14,8 +14,28 @@
                 </el-form-item>
               </el-col>
             </el-row>
+            <el-row :gutter="14">
+              <el-col :span="8"><el-form-item label="客户" required><el-input v-model.trim="draft.header.customer_name" /></el-form-item></el-col>
+              <el-col :span="8"><el-form-item label="尺寸" required><el-input v-model.trim="draft.header.product_size" /></el-form-item></el-col>
+              <el-col :span="8"><el-form-item label="型号" required><el-input v-model.trim="draft.header.product_model" /></el-form-item></el-col>
+            </el-row>
+            <el-row :gutter="14">
+              <el-col :span="8">
+                <el-form-item label="类型" required>
+                  <el-select v-model="draft.header.order_type" clearable placeholder="请选择类型" style="width:100%">
+                    <el-option label="模组" value="模组" />
+                    <el-option label="总成" value="总成" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :span="8"><el-form-item label="订单数量" required><el-input v-model.trim="draft.header.order_quantity" inputmode="decimal" /></el-form-item></el-col>
+              <el-col :span="8">
+                <el-form-item label="交期" required>
+                  <el-date-picker :model-value="toDateInput(draft.header.delivery_date)" type="date" value-format="YYYY-MM-DD" style="width:100%" @update:model-value="draft.header.delivery_date = fromDateInput($event || '')" />
+                </el-form-item>
+              </el-col>
+            </el-row>
           </el-form>
-          <FixedParties />
         </el-card>
 
         <el-card shadow="never">
@@ -43,10 +63,9 @@
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus';
-import FixedParties from '../../components/contracts/FixedParties.vue';
 import LineItemsEditor from '../../components/contracts/LineItemsEditor.vue';
 import { generateContract } from '../../api/contracts';
-import { formatDocMoney, useOrderDraft } from '../../composables/useOrderDraft';
+import { formatDocMoney, fromDateInput, toDateInput, useOrderDraft, validateOrderDraft } from '../../composables/useOrderDraft';
 import { ref } from 'vue';
 
 const emit = defineEmits<{ 'contract-created': [] }>();
@@ -55,15 +74,16 @@ const isGenerating = ref(false);
 const message = ref<{ text: string; kind: 'ok' | 'warn' } | null>(null);
 
 async function submit(): Promise<void> {
-  if (!draft.value.header.order_number || !draft.value.output_filename || !draft.value.line_items.length) {
-    message.value = { text: '请填写订单编号、Word 文档名称，并至少新增一条明细。', kind: 'warn' };
+  syncDatesBeforeSubmit();
+  const validationError = validateOrderDraft(draft.value);
+  if (validationError) {
+    message.value = { text: validationError, kind: 'warn' };
     return;
   }
   isGenerating.value = true;
   message.value = null;
   try {
     recalculate();
-    syncDatesBeforeSubmit();
     await generateContract(draft.value);
     ElMessage.success('Word 已生成并保存到历史加工单。');
     emit('contract-created');

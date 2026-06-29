@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from app import load_local_env
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
@@ -26,6 +27,15 @@ class AccountAuthenticationTest(unittest.TestCase):
         with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "INITIAL_ADMIN_PASSWORD"):
                 create_app(frontend_dist=Path(tmpdir) / "dist", accounts_db_path=Path(tmpdir) / "accounts.sqlite3")
+
+    def test_local_env_file_can_provide_initial_admin_password(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {}, clear=True):
+            env_path = Path(tmpdir) / ".env"
+            env_path.write_text("# local settings\nINITIAL_ADMIN_PASSWORD=local-password\n", encoding="utf-8")
+
+            load_local_env(env_path)
+
+            self.assertEqual(os.environ["INITIAL_ADMIN_PASSWORD"], "local-password")
 
     def test_initial_admin_can_log_in_and_read_own_profile(self):
         with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
@@ -89,6 +99,19 @@ class AccountAuthenticationTest(unittest.TestCase):
             self.assertEqual(client.get("/api/contracts/orders").status_code, 200)
             self.assertEqual(client.post("/api/contracts/generate", json={"draft": {}}).status_code, 403)
 
+    def test_contract_sensitive_history_permissions_are_in_catalog(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+            client = self._client(tmpdir)
+            self._admin_login(client)
+
+            catalog = client.get("/api/accounts/permissions/catalog").json()["items"]
+            by_code = {item["codename"]: item for item in catalog}
+
+            self.assertEqual(by_code["action_contract_view_customer"]["name"], "查看客户名称")
+            self.assertEqual(by_code["action_contract_view_amount"]["name"], "查看合计金额")
+            self.assertEqual(by_code["action_contract_view_customer"]["group"], "历史加工单")
+            self.assertEqual(by_code["action_contract_view_amount"]["group"], "历史加工单")
+
     def test_supplier_management_permission_catalog_and_access(self):
         with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
             admin = self._client(tmpdir)
@@ -108,6 +131,32 @@ class AccountAuthenticationTest(unittest.TestCase):
             client = self._client(tmpdir)
             self.assertEqual(client.post("/api/auth/login", json={"username": "supplierless", "password": "supplierless-password"}).status_code, 200)
             self.assertEqual(client.get("/api/reconciliation/suppliers").status_code, 403)
+
+    def test_production_permissions_are_in_catalog_and_limit_actions(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+            admin = self._client(tmpdir)
+            self._admin_login(admin)
+            catalog = admin.get("/api/accounts/permissions/catalog").json()["items"]
+            by_code = {item["codename"]: item for item in catalog}
+
+            self.assertEqual(by_code["nav_production_inventory"]["name"], "存货明细")
+            self.assertEqual(by_code["nav_production_inventory"]["group"], "生产管理")
+            self.assertEqual(by_code["nav_production_bom"]["name"], "BOM管理")
+            self.assertEqual(by_code["action_inventory_save"]["group"], "存货明细")
+            self.assertEqual(by_code["action_inventory_delete"]["group"], "存货明细")
+
+            role_id = admin.post("/api/accounts/roles", json={"name": "存货只读", "is_active": True}).json()["role"]["id"]
+            admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_production_inventory"]})
+            admin.post(
+                "/api/accounts/users",
+                json={"username": "inventory_reader", "password": "inventory-password", "name": "存货只读", "role_id": role_id},
+            )
+
+            client = self._client(tmpdir)
+            self.assertEqual(client.post("/api/auth/login", json={"username": "inventory_reader", "password": "inventory-password"}).status_code, 200)
+            self.assertEqual(client.get("/api/production/inventory-items").status_code, 200)
+            self.assertEqual(client.post("/api/production/inventory-items", json={}).status_code, 403)
+            self.assertEqual(client.delete("/api/production/inventory-items/1").status_code, 403)
 
 
 if __name__ == "__main__":

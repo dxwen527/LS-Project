@@ -1,4 +1,5 @@
 .DS_Store
+.env
 .venv/
 app_data/
 generated/

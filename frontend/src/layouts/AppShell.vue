@@ -25,6 +25,11 @@
           <template #title><el-icon><DataAnalysis /></el-icon><span>采购管理</span></template>
           <el-menu-item index="reconciliation:suppliers">供应商管理</el-menu-item>
         </el-sub-menu>
+        <el-sub-menu v-if="showProduction" index="production">
+          <template #title><el-icon><Box /></el-icon><span>生产管理</span></template>
+          <el-menu-item v-if="can('nav_production_inventory')" index="production:inventory">存货明细</el-menu-item>
+          <el-menu-item v-if="can('nav_production_bom')" index="production:bom">BOM管理</el-menu-item>
+        </el-sub-menu>
         <el-sub-menu v-if="showAccounts" index="accounts">
           <template #title><el-icon><Setting /></el-icon><span>账号管理</span></template>
           <el-menu-item v-if="can('nav_accounts_users')" index="accounts:users">用户管理</el-menu-item>
@@ -61,28 +66,32 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { ArrowDown, DataAnalysis, Document, Setting } from '@element-plus/icons-vue';
+import { ArrowDown, Box, DataAnalysis, Document, Setting } from '@element-plus/icons-vue';
 import type { AccountUser } from '../api/accounts';
 import { canAccess } from '../composables/usePermissions';
 
 const props = defineProps<{
   user: AccountUser;
-  activeModule: 'contract' | 'reconciliation' | 'accounts';
+  activeModule: 'contract' | 'reconciliation' | 'production' | 'accounts';
   contractView: 'new' | 'history';
+  productionView: 'inventory' | 'bom';
   accountView: 'users' | 'roles' | 'permissions';
 }>();
 
 const emit = defineEmits<{
   navigateContract: [view: 'new' | 'history'];
   navigateReconciliation: [];
+  navigateProduction: [view: 'inventory' | 'bom'];
   navigateAccount: [view: 'users' | 'roles' | 'permissions'];
   logout: [];
 }>();
 
 const showContracts = computed(() => can('nav_contract_new') || can('nav_contract_history'));
+const showProduction = computed(() => can('nav_production_inventory') || can('nav_production_bom'));
 const showAccounts = computed(() => can('nav_accounts_users') || can('nav_accounts_roles') || can('nav_accounts_permissions'));
 const activeKey = computed(() => {
   if (props.activeModule === 'contract') return `contract:${props.contractView}`;
+  if (props.activeModule === 'production') return `production:${props.productionView}`;
   if (props.activeModule === 'accounts') return `accounts:${props.accountView}`;
   return 'reconciliation:suppliers';
 });
@@ -90,12 +99,14 @@ const activeKey = computed(() => {
 const title = computed(() => {
   if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建加工单' : '历史加工单';
   if (props.activeModule === 'reconciliation') return '供应商管理';
+  if (props.activeModule === 'production') return props.productionView === 'inventory' ? '存货明细' : 'BOM管理';
   return ({ users: '用户管理', roles: '角色管理', permissions: '权限管理' } as const)[props.accountView];
 });
 
 const subtitle = computed(() => {
   if (props.activeModule === 'contract') return props.contractView === 'new' ? '录入加工明细并生成供应商 Word。' : '编辑、盖章并覆盖保存已生成 Word。';
   if (props.activeModule === 'reconciliation') return '维护供应商公司、联系人、税号和账户信息。';
+  if (props.activeModule === 'production') return props.productionView === 'inventory' ? '维护物料存货资料和库存数量。' : '维护BOM明细和物料层级。';
   return '维护用户、角色和系统权限。';
 });
 
@@ -107,6 +118,8 @@ function handleSelect(index: string): void {
   if (index === 'contract:new') emit('navigateContract', 'new');
   if (index === 'contract:history') emit('navigateContract', 'history');
   if (index === 'reconciliation:suppliers') emit('navigateReconciliation');
+  if (index === 'production:inventory') emit('navigateProduction', 'inventory');
+  if (index === 'production:bom') emit('navigateProduction', 'bom');
   if (index === 'accounts:users') emit('navigateAccount', 'users');
   if (index === 'accounts:roles') emit('navigateAccount', 'roles');
   if (index === 'accounts:permissions') emit('navigateAccount', 'permissions');

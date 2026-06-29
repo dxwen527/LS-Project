@@ -9,14 +9,17 @@
     :user="user"
     :active-module="activeModule"
     :contract-view="contractView"
+    :production-view="productionView"
     :account-view="accountView"
     @navigate-contract="openContract"
     @navigate-reconciliation="activeModule = 'reconciliation'"
+    @navigate-production="openProduction"
     @navigate-account="openAccount"
     @logout="logout"
   >
     <ContractLayout v-if="activeModule === 'contract'" :view="contractView" @view-change="openContract" />
     <ReconciliationView v-else-if="activeModule === 'reconciliation'" />
+    <ProductionLayout v-else-if="activeModule === 'production'" :view="productionView" :user="user" />
     <AccountLayout v-else :view="accountView" />
   </AppShell>
 </template>
@@ -30,12 +33,14 @@ import { canAccess, firstAccessibleAccountView, firstAccessibleContractView } fr
 import AppShell from './layouts/AppShell.vue';
 import AccountLayout from './components/AccountLayout.vue';
 import ContractLayout from './components/ContractLayout.vue';
+import ProductionLayout from './components/ProductionLayout.vue';
 import LoginView from './views/auth/LoginView.vue';
 import ReconciliationView from './views/reconciliation/ReconciliationView.vue';
 
 const { user, checking, setUser, logout } = useAuth();
-const activeModule = ref<'contract' | 'reconciliation' | 'accounts'>('contract');
+const activeModule = ref<'contract' | 'reconciliation' | 'production' | 'accounts'>('contract');
 const contractView = ref<'new' | 'history'>('new');
+const productionView = ref<'inventory' | 'bom'>('inventory');
 const accountView = ref<'users' | 'roles' | 'permissions'>('users');
 
 function can(permission: string): boolean {
@@ -55,9 +60,18 @@ function openAccount(view: 'users' | 'roles' | 'permissions'): void {
   accountView.value = view;
 }
 
+function openProduction(view: 'inventory' | 'bom'): void {
+  const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom' }[view];
+  if (!can(permission)) return;
+  activeModule.value = 'production';
+  productionView.value = view;
+}
+
 function selectLanding(): void {
   if (can('nav_contract_new') || can('nav_contract_history')) openContract(firstAccessibleContractView(user.value));
   else if (can('nav_reconciliation')) activeModule.value = 'reconciliation';
+  else if (can('nav_production_inventory')) openProduction('inventory');
+  else if (can('nav_production_bom')) openProduction('bom');
   else openAccount(firstAccessibleAccountView(user.value));
 }
 

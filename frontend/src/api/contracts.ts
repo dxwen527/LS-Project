@@ -2,6 +2,12 @@ export interface OrderHeader {
   contract_title: string;
   order_number: string;
   order_date: string;
+  customer_name: string;
+  product_size: string;
+  product_model: string;
+  order_type: string;
+  order_quantity: string;
+  delivery_date: string;
   buyer_signature_date: string;
   supplier_signature_date: string;
   buyer_name: string;
@@ -54,7 +60,21 @@ export interface OrderRecord {
   total_amount: string;
   source_pdf: string;
   generated_files: GeneratedFiles;
+  customer_name: string;
+  product_size: string;
+  product_model: string;
+  order_type: string;
+  order_quantity: string;
+  delivery_date: string;
   editable?: boolean;
+}
+
+export interface OrderAttachment {
+  id: number;
+  order_id: number;
+  kind: 'bom' | 'file';
+  filename: string;
+  created_at: string;
 }
 
 export interface GenerateResponse {
@@ -63,6 +83,7 @@ export interface GenerateResponse {
 
 export interface HistoryResponse {
   orders: OrderRecord[];
+  restricted_fields: Array<'customer_name' | 'total_amount'>;
 }
 
 export interface OrderDetailResponse {
@@ -120,5 +141,24 @@ export async function saveOrderWord(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ draft, apply_buyer_stamp: applyBuyerStamp })
     })
+  );
+}
+
+export async function loadOrderAttachments(orderId: number, kind: 'bom' | 'file'): Promise<{ items: OrderAttachment[] }> {
+  return readJson<{ items: OrderAttachment[] }>(await fetch(`/api/contracts/orders/${orderId}/attachments?kind=${kind}`));
+}
+
+export async function uploadOrderAttachment(orderId: number, kind: 'bom' | 'file', file: File): Promise<{ attachment: OrderAttachment }> {
+  const form = new FormData();
+  form.append('kind', kind);
+  form.append('file', file);
+  return readJson<{ attachment: OrderAttachment }>(
+    await fetch(`/api/contracts/orders/${orderId}/attachments`, { method: 'POST', body: form })
+  );
+}
+
+export async function deleteOrderAttachment(orderId: number, attachmentId: number): Promise<{ ok: boolean }> {
+  return readJson<{ ok: boolean }>(
+    await fetch(`/api/contracts/orders/${orderId}/attachments/${attachmentId}`, { method: 'DELETE' })
   );
 }

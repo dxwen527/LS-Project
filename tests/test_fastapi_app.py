@@ -113,6 +113,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                         "header": {
                             "order_number": "PO-PREVIEW",
                             "order_date": "2026/6/18",
+                            "customer_name": "深圳客户",
+                            "product_size": "4.3寸",
+                            "product_model": "LC043011SBI1",
+                            "order_type": "总成",
+                            "order_quantity": "150",
+                            "delivery_date": "2026/7/3",
                         },
                         "line_items": [
                             {
@@ -183,6 +189,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                             "header": {
                                 "order_number": "LS--LC043011SBI1",
                                 "order_date": "2026/06/16",
+                                "customer_name": "深圳客户",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/7/2",
                             },
                             "line_items": [
                                 {
@@ -205,6 +217,151 @@ class FastApiAppFactoryTest(unittest.TestCase):
             payload = response.json()
             self.assertEqual(payload["generated_files"]["docx"], "/downloads/隆深-鑫品德LC043011SBI1-150.docx")
 
+    def test_generate_order_requires_complete_header_fields(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
+                client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist"))
+                self._login(client)
+                draft = self._draft_payload()
+                draft["header"]["customer_name"] = ""
+
+                response = client.post("/api/contracts/generate", json={"draft": draft})
+
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.json()["error"], "请填写客户。")
+
+    def test_generate_order_requires_complete_line_item_fields(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
+                client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist"))
+                self._login(client)
+                draft = self._draft_payload()
+                draft["line_items"][0]["delivery_date"] = ""
+
+                response = client.post("/api/contracts/generate", json={"draft": draft})
+
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.json()["error"], "第1行请填写交期。")
+
+    def test_save_word_requires_complete_draft_fields(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
+                client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist"))
+                self._login(client)
+                created = client.post("/api/contracts/generate", json={"draft": self._draft_payload()}).json()["record"]
+                draft = self._draft_payload()
+                draft["header"]["product_model"] = ""
+
+                response = client.post(
+                    f"/api/contracts/orders/{created['id']}/save-word",
+                    json={"draft": draft, "apply_buyer_stamp": False},
+                )
+
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.json()["error"], "请填写型号。")
+
+    def test_order_history_includes_summary_fields_and_masks_restricted_values(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            accounts_db = Path(tmpdir) / "accounts.sqlite3"
+            with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
+                admin = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist", accounts_db_path=accounts_db))
+                self._login(admin)
+                created = admin.post(
+                    "/api/contracts/generate",
+                    json={
+                        "draft": {
+                            "output_filename": "历史摘要",
+                            "header": {
+                                "order_number": "PO-SUMMARY",
+                                "order_date": "2026/06/28",
+                                "customer_name": "客户A",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/07/10",
+                            },
+                            "line_items": [
+                                {
+                                    "index": "1",
+                                    "product_name": "总成加工",
+                                    "description": "LC043011SBI1",
+                                    "unit": "PCS",
+                                    "quantity": "150",
+                                    "unit_price": "5.50",
+                                    "delivery_date": "2026/7/10",
+                                }
+                            ],
+                        }
+                    },
+                )
+                self.assertEqual(created.status_code, 200)
+
+                admin_payload = admin.get("/api/contracts/orders").json()["orders"][0]
+                self.assertEqual(admin_payload["customer_name"], "客户A")
+                self.assertEqual(admin_payload["product_size"], "4.3寸")
+                self.assertEqual(admin_payload["product_model"], "LC043011SBI1")
+                self.assertEqual(admin_payload["order_type"], "总成")
+                self.assertEqual(admin_payload["order_quantity"], "150")
+                self.assertEqual(admin_payload["delivery_date"], "2026/07/10")
+                self.assertEqual(admin_payload["total_amount"], "825.00")
+                self.assertEqual(admin.get("/api/contracts/orders").json()["restricted_fields"], [])
+
+                role_id = admin.post("/api/accounts/roles", json={"name": "历史无敏感", "is_active": True}).json()["role"]["id"]
+                admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_contract_history"]})
+                admin.post(
+                    "/api/accounts/users",
+                    json={"username": "history_masked", "password": "history-password", "name": "历史无敏感", "role_id": role_id},
+                )
+
+                client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist", accounts_db_path=accounts_db))
+                self.assertEqual(client.post("/api/auth/login", json={"username": "history_masked", "password": "history-password"}).status_code, 200)
+                masked = client.get("/api/contracts/orders").json()["orders"][0]
+                self.assertEqual(masked["customer_name"], "")
+                self.assertEqual(masked["total_amount"], "")
+                self.assertEqual(masked["product_model"], "LC043011SBI1")
+                self.assertEqual(client.get("/api/contracts/orders").json()["restricted_fields"], ["customer_name", "total_amount"])
+
+    def test_order_attachments_can_be_uploaded_and_listed_by_kind(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            attachment_dir = Path(tmpdir) / "attachments"
+            with patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir), patch("backend.app.features.contracts.router.ATTACHMENT_DIR", attachment_dir):
+                client = TestClient(create_app(contract_store=store, frontend_dist=Path(tmpdir) / "dist"))
+                self._login(client)
+                created = client.post("/api/contracts/generate", json={"draft": self._draft_payload(order_number="PO-FILE", output_filename="附件测试")})
+                order_id = created.json()["record"]["id"]
+
+                bom = client.post(
+                    f"/api/contracts/orders/{order_id}/attachments",
+                    data={"kind": "bom"},
+                    files={"file": ("bom.xlsx", b"bom-content", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+                )
+                self.assertEqual(bom.status_code, 200)
+                self.assertEqual(bom.json()["attachment"]["kind"], "bom")
+                self.assertEqual(bom.json()["attachment"]["filename"], "bom.xlsx")
+
+                regular = client.post(
+                    f"/api/contracts/orders/{order_id}/attachments",
+                    data={"kind": "file"},
+                    files={"file": ("drawing.pdf", b"file-content", "application/pdf")},
+                )
+                self.assertEqual(regular.status_code, 200)
+
+                bom_list = client.get(f"/api/contracts/orders/{order_id}/attachments?kind=bom").json()["items"]
+                self.assertEqual([item["filename"] for item in bom_list], ["bom.xlsx"])
+                file_list = client.get(f"/api/contracts/orders/{order_id}/attachments?kind=file").json()["items"]
+                self.assertEqual([item["filename"] for item in file_list], ["drawing.pdf"])
+
     def test_generated_word_matches_new_company_letterhead_template_fields(self):
         with TemporaryDirectory() as tmpdir:
             store = OrderStore(Path(tmpdir) / "orders.sqlite3")
@@ -221,6 +378,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                                 "order_number": "LS--LC043011SBI1",
                                 "contract_title": "委外加工订单",
                                 "order_date": "2026/06/16",
+                                "customer_name": "深圳客户",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/7/2",
                             },
                             "line_items": [
                                 {
@@ -278,6 +441,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                             "header": {
                                 "order_number": "LS--LC043011SBI1",
                                 "order_date": "2026/06/16",
+                                "customer_name": "深圳客户",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/7/2",
                             },
                             "line_items": [
                                 {
@@ -351,6 +520,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                             "header": {
                                 "order_number": "LS--LC043011SBI1",
                                 "order_date": "2026/06/16",
+                                "customer_name": "深圳客户",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/7/2",
                             },
                             "line_items": [
                                 {
@@ -396,6 +571,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
                             "header": {
                                 "order_number": "LS--LC043011SBI1",
                                 "order_date": "2026/06/16",
+                                "customer_name": "深圳客户",
+                                "product_size": "4.3寸",
+                                "product_model": "LC043011SBI1",
+                                "order_type": "总成",
+                                "order_quantity": "150",
+                                "delivery_date": "2026/7/2",
                             },
                             "line_items": [
                                 {
@@ -459,7 +640,17 @@ class FastApiAppFactoryTest(unittest.TestCase):
             store = OrderStore(Path(tmpdir) / "orders.sqlite3")
             output_dir = Path(tmpdir) / "generated"
             draft = OrderDraft(
-                header=OrderHeader(order_number="PO-STAMP", order_date="2026/6/19", buyer_signature_date="2026/6/20"),
+                header=OrderHeader(
+                    order_number="PO-STAMP",
+                    order_date="2026/6/19",
+                    customer_name="深圳客户",
+                    product_size="4.3寸",
+                    product_model="LC043011SBI1",
+                    order_type="总成",
+                    order_quantity="150",
+                    delivery_date="2026/7/3",
+                    buyer_signature_date="2026/6/20",
+                ),
                 line_items=[
                     LineItem(
                         index="1",
@@ -505,6 +696,12 @@ class FastApiAppFactoryTest(unittest.TestCase):
             "header": {
                 "order_number": order_number,
                 "order_date": "2026/6/19",
+                "customer_name": "深圳客户",
+                "product_size": "4.3寸",
+                "product_model": "LC043011SBI1",
+                "order_type": "总成",
+                "order_quantity": "150",
+                "delivery_date": "2026/7/3",
                 "buyer_signature_date": "2026/6/19",
                 "supplier_signature_date": "",
             },
@@ -591,6 +788,167 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(deleted.status_code, 200)
             self.assertEqual(deleted.json(), {"ok": True})
             self.assertEqual(client.get("/api/reconciliation/suppliers").json()["items"], [])
+
+    def test_inventory_management_crud_persists_supplier_name_and_unique_code(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "深圳测试供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+
+            created = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "模组（LCM）",
+                    "code": "INV-LCM-001",
+                    "specification": "LC0688L02FBI0",
+                    "supplier_id": supplier["id"],
+                    "unit": "PCS",
+                    "remark": "首批物料",
+                },
+            )
+
+            self.assertEqual(created.status_code, 200)
+            item = created.json()["item"]
+            self.assertNotIn("category", item)
+            self.assertEqual(item["name"], "模组（LCM）")
+            self.assertEqual(item["code"], "INV-LCM-001")
+            self.assertEqual(item["supplier_name"], "深圳测试供应商")
+            self.assertEqual(item["quantity"], "0")
+
+            duplicate = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "模组（LCM）",
+                    "code": "INV-LCM-001",
+                    "specification": "LC0688L02FBI0-B",
+                    "supplier_id": supplier["id"],
+                    "unit": "瓶",
+                    "quantity": "1",
+                    "remark": "",
+                },
+            )
+            self.assertEqual(duplicate.status_code, 422)
+            self.assertEqual(duplicate.json()["detail"], "存货编码已存在")
+
+            listed = client.get("/api/production/inventory-items")
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual([row["code"] for row in listed.json()["items"]], ["INV-LCM-001"])
+
+            updated = client.patch(
+                f"/api/production/inventory-items/{item['id']}",
+                json={
+                    "name": "玻璃（LCD）",
+                    "code": "INV-LCD-001",
+                    "specification": "6.88",
+                    "supplier_id": supplier["id"],
+                    "unit": "卷",
+                    "quantity": "1200.5",
+                    "remark": "更新规格",
+                },
+            )
+            self.assertEqual(updated.status_code, 200)
+            self.assertNotIn("category", updated.json()["item"])
+            self.assertEqual(updated.json()["item"]["name"], "玻璃（LCD）")
+            self.assertEqual(updated.json()["item"]["unit"], "卷")
+            self.assertEqual(updated.json()["item"]["quantity"], "1200.5")
+
+            deleted = client.delete(f"/api/production/inventory-items/{item['id']}")
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(deleted.json(), {"ok": True})
+            self.assertEqual(client.get("/api/production/inventory-items").json()["items"], [])
+
+    def test_inventory_management_validates_required_fields_quantity_name_unit_and_supplier(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+
+            missing = client.post("/api/production/inventory-items", json={"name": "模组（LCM）"})
+            self.assertEqual(missing.status_code, 422)
+            self.assertEqual(missing.json()["detail"], "请填写存货名称、存货编码、供应商和单位")
+
+            invalid_name = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "未知名称",
+                    "code": "INV-001",
+                    "specification": "",
+                    "supplier_id": 999,
+                    "unit": "PCS",
+                    "quantity": "1",
+                    "remark": "",
+                },
+            )
+            self.assertEqual(invalid_name.status_code, 422)
+            self.assertEqual(invalid_name.json()["detail"], "存货名称不在允许范围内")
+
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "深圳测试供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+            negative_quantity = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "模组（LCM）",
+                    "code": "INV-002",
+                    "specification": "",
+                    "supplier_id": supplier["id"],
+                    "unit": "PCS",
+                    "quantity": "-1",
+                    "remark": "",
+                },
+            )
+            self.assertEqual(negative_quantity.status_code, 422)
+            self.assertEqual(negative_quantity.json()["detail"], "存货数量不能为负数")
+
+            invalid_unit = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "上偏光片（上POL）",
+                    "code": "INV-003",
+                    "specification": "",
+                    "supplier_id": supplier["id"],
+                    "unit": "箱",
+                    "quantity": "1",
+                    "remark": "",
+                },
+            )
+            self.assertEqual(invalid_unit.status_code, 422)
+            self.assertEqual(invalid_unit.json()["detail"], "单位不在允许范围内")
 
     def test_order_header_ignores_submitted_company_info(self):
         header = OrderHeader.from_dict(

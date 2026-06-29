@@ -4,7 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .models import GeneratedFiles, OrderDraft, OrderHeader, OrderRecord
+from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderHeader, OrderRecord
 
 
 class OrderStore:
@@ -89,6 +89,72 @@ class OrderStore:
             ).fetchall()
         return [self._row_to_record(row) for row in rows]
 
+    def save_attachment(self, attachment: OrderAttachment) -> OrderAttachment:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO order_attachments (
+                    order_id, kind, filename, stored_filename
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (attachment.order_id, attachment.kind, attachment.filename, attachment.stored_filename),
+            )
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT id, created_at, order_id, kind, filename, stored_filename
+                FROM order_attachments
+                WHERE id = ?
+                """,
+                (int(cursor.lastrowid),),
+            ).fetchone()
+        return self._row_to_attachment(row)
+
+    def list_attachments(self, order_id: int, kind: str | None = None) -> list[OrderAttachment]:
+        with self._connect() as conn:
+            if kind:
+                rows = conn.execute(
+                    """
+                    SELECT id, created_at, order_id, kind, filename, stored_filename
+                    FROM order_attachments
+                    WHERE order_id = ? AND kind = ?
+                    ORDER BY id DESC
+                    """,
+                    (order_id, kind),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, created_at, order_id, kind, filename, stored_filename
+                    FROM order_attachments
+                    WHERE order_id = ?
+                    ORDER BY id DESC
+                    """,
+                    (order_id,),
+                ).fetchall()
+        return [self._row_to_attachment(row) for row in rows]
+
+    def get_attachment(self, order_id: int, attachment_id: int) -> OrderAttachment | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, created_at, order_id, kind, filename, stored_filename
+                FROM order_attachments
+                WHERE order_id = ? AND id = ?
+                """,
+                (order_id, attachment_id),
+            ).fetchone()
+        return self._row_to_attachment(row) if row else None
+
+    def delete_attachment(self, order_id: int, attachment_id: int) -> OrderAttachment | None:
+        attachment = self.get_attachment(order_id, attachment_id)
+        if attachment is None:
+            return None
+        with self._connect() as conn:
+            conn.execute("DELETE FROM order_attachments WHERE order_id = ? AND id = ?", (order_id, attachment_id))
+            conn.commit()
+        return attachment
+
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -102,6 +168,18 @@ class OrderStore:
                     header_json TEXT NOT NULL,
                     generated_files_json TEXT NOT NULL,
                     draft_json TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_attachments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    order_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    stored_filename TEXT NOT NULL
                 )
                 """
             )
@@ -125,4 +203,14 @@ class OrderStore:
             header=OrderHeader.from_dict(json.loads(row["header_json"])),
             generated_files=GeneratedFiles.from_dict(json.loads(row["generated_files_json"])),
             draft=OrderDraft.from_dict(json.loads(row["draft_json"])) if "draft_json" in row.keys() and row["draft_json"] else None,
+        )
+
+    def _row_to_attachment(self, row: sqlite3.Row) -> OrderAttachment:
+        return OrderAttachment(
+            id=row["id"],
+            created_at=row["created_at"],
+            order_id=row["order_id"],
+            kind=row["kind"],
+            filename=row["filename"],
+            stored_filename=row["stored_filename"],
         )

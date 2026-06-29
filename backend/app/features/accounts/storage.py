@@ -13,6 +13,8 @@ PERMISSION_CATALOG = [
     {"codename": "nav_contract_new", "name": "新建加工单", "kind": "menu", "group": "合同管理"},
     {"codename": "nav_contract_history", "name": "历史加工单", "kind": "menu", "group": "合同管理"},
     {"codename": "nav_reconciliation", "name": "供应商管理", "kind": "menu", "group": "采购管理"},
+    {"codename": "nav_production_inventory", "name": "存货明细", "kind": "menu", "group": "生产管理"},
+    {"codename": "nav_production_bom", "name": "BOM管理", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_accounts_users", "name": "用户管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_roles", "name": "角色管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_permissions", "name": "权限管理", "kind": "menu", "group": "账号管理"},
@@ -22,6 +24,10 @@ PERMISSION_CATALOG = [
     {"codename": "action_roles_save", "name": "新增和编辑角色", "kind": "action", "group": "角色管理"},
     {"codename": "action_roles_delete", "name": "删除角色", "kind": "action", "group": "角色管理"},
     {"codename": "action_permissions_save", "name": "保存权限设置", "kind": "action", "group": "权限管理"},
+    {"codename": "action_contract_view_customer", "name": "查看客户名称", "kind": "action", "group": "历史加工单"},
+    {"codename": "action_contract_view_amount", "name": "查看合计金额", "kind": "action", "group": "历史加工单"},
+    {"codename": "action_inventory_save", "name": "新增和编辑存货", "kind": "action", "group": "存货明细"},
+    {"codename": "action_inventory_delete", "name": "删除存货", "kind": "action", "group": "存货明细"},
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]

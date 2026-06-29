@@ -19,6 +19,27 @@ from .models import OrderDraft
 MONEY_QUANTUM = Decimal("0.01")
 CN_DIGITS = "零壹贰叁肆伍陆柒捌玖"
 TABLE_COLUMN_WIDTHS = (0.4125, 0.7146, 1.3243, 0.4396, 0.4486, 0.5896, 0.5826, 0.7701, 1.0785)
+REQUIRED_DRAFT_FIELDS = (
+    ("output_filename", "Word 文档名称"),
+)
+REQUIRED_HEADER_FIELDS = (
+    ("order_number", "订单编号"),
+    ("order_date", "下单日期"),
+    ("customer_name", "客户"),
+    ("product_size", "尺寸"),
+    ("product_model", "型号"),
+    ("order_type", "类型"),
+    ("order_quantity", "订单数量"),
+    ("delivery_date", "交期"),
+)
+REQUIRED_LINE_ITEM_FIELDS = (
+    ("product_name", "物料名称"),
+    ("description", "规格"),
+    ("unit", "单位"),
+    ("quantity", "数量"),
+    ("unit_price", "单价"),
+    ("delivery_date", "交期"),
+)
 
 
 def output_stem_for_draft(draft: OrderDraft) -> str:
@@ -131,9 +152,19 @@ def calculate_money_fields(draft: OrderDraft) -> None:
     draft.total_amount_upper = amount_to_chinese_upper(total)  # type: ignore[attr-defined]
 
 
+def _require_text(value: str, message: str) -> None:
+    if not str(value or "").strip():
+        raise ValueError(message)
+
+
 def validate_draft_for_generation(draft: OrderDraft) -> None:
-    if not draft.header.order_number.strip():
-        raise ValueError("请填写订单编号。")
+    for field, label in REQUIRED_DRAFT_FIELDS:
+        _require_text(getattr(draft, field), f"请填写{label}。")
+    for field, label in REQUIRED_HEADER_FIELDS:
+        _require_text(getattr(draft.header, field), f"请填写{label}。")
+    for item_index, item in enumerate(draft.line_items, start=1):
+        for field, label in REQUIRED_LINE_ITEM_FIELDS:
+            _require_text(getattr(item, field), f"第{item_index}行请填写{label}。")
     calculate_money_fields(draft)
 
 

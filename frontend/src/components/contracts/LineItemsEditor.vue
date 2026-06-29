@@ -8,25 +8,31 @@
       <el-table-column label="序号" width="70" align="center">
         <template #default="{ $index }">{{ $index + 1 }}</template>
       </el-table-column>
-      <el-table-column label="物料名称" min-width="130">
+      <el-table-column min-width="130">
+        <template #header><span class="required-column">物料名称</span></template>
         <template #default="{ row }"><el-input v-model="row.product_name" /></template>
       </el-table-column>
-      <el-table-column label="规格" min-width="150">
+      <el-table-column min-width="150">
+        <template #header><span class="required-column">规格</span></template>
         <template #default="{ row }"><el-input v-model="row.description" /></template>
       </el-table-column>
-      <el-table-column label="单位" width="100">
+      <el-table-column width="100">
+        <template #header><span class="required-column">单位</span></template>
         <template #default="{ row }"><el-input v-model="row.unit" /></template>
       </el-table-column>
-      <el-table-column label="数量" width="110">
+      <el-table-column width="110">
+        <template #header><span class="required-column">数量</span></template>
         <template #default="{ row }"><el-input v-model="row.quantity" inputmode="decimal" @input="$emit('recalculate')" /></template>
       </el-table-column>
-      <el-table-column label="单价/含税" width="120">
+      <el-table-column width="120">
+        <template #header><span class="required-column">单价/含税</span></template>
         <template #default="{ row }"><el-input v-model="row.unit_price" inputmode="decimal" @input="$emit('recalculate')" /></template>
       </el-table-column>
       <el-table-column label="金额/元" width="110" align="right">
         <template #default="{ row }">{{ formatDocMoney(row.amount || '0.00') }}</template>
       </el-table-column>
-      <el-table-column label="交期" width="150">
+      <el-table-column width="150">
+        <template #header><span class="required-column">交期</span></template>
         <template #default="{ row }">
           <el-date-picker
             :model-value="toDateInput(row.delivery_date)"
@@ -61,3 +67,11 @@ defineEmits<{
   recalculate: [];
 }>();
 </script>
+
+<style scoped>
+.required-column::before {
+  color: var(--el-color-danger);
+  content: '*';
+  margin-right: 4px;
+}
+</style>

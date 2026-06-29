@@ -1,6 +1,28 @@
 import { ref } from 'vue';
 import type { LineItem, OrderDraft } from '../api/contracts';
 
+const REQUIRED_DRAFT_FIELDS: Array<[keyof OrderDraft, string]> = [
+  ['output_filename', 'Word 文档名称']
+];
+const REQUIRED_HEADER_FIELDS: Array<[keyof OrderDraft['header'], string]> = [
+  ['order_number', '订单编号'],
+  ['order_date', '下单日期'],
+  ['customer_name', '客户'],
+  ['product_size', '尺寸'],
+  ['product_model', '型号'],
+  ['order_type', '类型'],
+  ['order_quantity', '订单数量'],
+  ['delivery_date', '交期']
+];
+const REQUIRED_LINE_ITEM_FIELDS: Array<[keyof LineItem, string]> = [
+  ['product_name', '物料名称'],
+  ['description', '规格'],
+  ['unit', '单位'],
+  ['quantity', '数量'],
+  ['unit_price', '单价'],
+  ['delivery_date', '交期']
+];
+
 export function fromDateInput(value: string): string {
   return value ? value.replaceAll('-', '/') : '';
 }
@@ -85,6 +107,12 @@ export function createBlankDraft(): OrderDraft {
       contract_title: '委外加工订单',
       order_number: '',
       order_date: today,
+      customer_name: '',
+      product_size: '',
+      product_model: '',
+      order_type: '',
+      order_quantity: '',
+      delivery_date: '',
       buyer_signature_date: today,
       supplier_signature_date: '',
       buyer_name: '深圳市隆深显示科技有限公司',
@@ -123,6 +151,26 @@ export function recalculateDraft(draft: OrderDraft): void {
   });
   draft.total_amount = total.toFixed(2);
   draft.total_amount_upper = amountToChinese(total);
+}
+
+function hasText(value: unknown): boolean {
+  return String(value ?? '').trim().length > 0;
+}
+
+export function validateOrderDraft(draft: OrderDraft): string | null {
+  for (const [field, label] of REQUIRED_DRAFT_FIELDS) {
+    if (!hasText(draft[field])) return `请填写${label}。`;
+  }
+  for (const [field, label] of REQUIRED_HEADER_FIELDS) {
+    if (!hasText(draft.header[field])) return `请填写${label}。`;
+  }
+  if (!draft.line_items.length) return '请至少新增一条加工明细。';
+  for (const [index, item] of draft.line_items.entries()) {
+    for (const [field, label] of REQUIRED_LINE_ITEM_FIELDS) {
+      if (!hasText(item[field])) return `第${index + 1}行请填写${label}。`;
+    }
+  }
+  return null;
 }
 
 export function useOrderDraft() {

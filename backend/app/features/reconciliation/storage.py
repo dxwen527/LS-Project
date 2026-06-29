@@ -53,6 +53,18 @@ class SupplierStore:
             ).fetchone()
         return self._row_to_supplier(row)
 
+    def get_supplier(self, supplier_id: int) -> Supplier | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, created_at, company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                FROM suppliers
+                WHERE id = ?
+                """,
+                (supplier_id,),
+            ).fetchone()
+        return self._row_to_supplier(row) if row else None
+
     def update_supplier(self, supplier_id: int, supplier: Supplier) -> Supplier | None:
         supplier.validate_required()
         with self._connect() as conn:
