@@ -13,19 +13,19 @@
       </div>
       <el-alert v-if="message" :title="message.text" :type="message.kind === 'ok' ? 'success' : 'warning'" show-icon :closable="false" />
       <el-table :data="paginatedOrders" border stripe style="margin-top: 12px">
-        <el-table-column prop="order_number" label="订单编号" min-width="150" />
-        <el-table-column label="尺寸" min-width="100"><template #default="{ row }">{{ optionalText(row.product_size) }}</template></el-table-column>
-        <el-table-column label="型号" min-width="150"><template #default="{ row }">{{ optionalText(row.product_model) }}</template></el-table-column>
-        <el-table-column label="类型" width="100"><template #default="{ row }">{{ optionalText(row.order_type) }}</template></el-table-column>
-        <el-table-column label="订单数量" width="120" align="right"><template #default="{ row }">{{ optionalText(row.order_quantity) }}</template></el-table-column>
-        <el-table-column label="交期" width="130"><template #default="{ row }">{{ optionalText(row.delivery_date) }}</template></el-table-column>
-        <el-table-column label="BOM" width="120" align="center">
+        <el-table-column prop="order_number" label="订单编号" min-width="150" show-overflow-tooltip />
+        <el-table-column label="尺寸" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.product_size) }}</template></el-table-column>
+        <el-table-column label="型号" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.product_model) }}</template></el-table-column>
+        <el-table-column label="类型" width="100" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.order_type) }}</template></el-table-column>
+        <el-table-column label="订单数量" width="120" align="right" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.order_quantity) }}</template></el-table-column>
+        <el-table-column label="交期" width="130" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.delivery_date) }}</template></el-table-column>
+        <el-table-column label="BOM" width="120" align="center" show-overflow-tooltip>
           <template #default="{ row }"><el-button text type="primary" @click="openBomDialog(row)">关联BOM</el-button></template>
         </el-table-column>
-        <el-table-column label="文件管理" width="120" align="center">
+        <el-table-column label="文件管理" width="120" align="center" show-overflow-tooltip>
           <template #default="{ row }"><el-button text type="primary" @click="openAttachmentDialog(row)">文件管理</el-button></template>
         </el-table-column>
-        <el-table-column label="Word" width="90" align="center">
+        <el-table-column label="Word" width="90" align="center" show-overflow-tooltip>
           <template #default="{ row }"><el-link v-if="row.generated_files.docx" type="primary" :href="row.generated_files.docx">下载</el-link></template>
         </el-table-column>
         <el-table-column label="操作" width="190" align="center">
@@ -109,8 +109,8 @@
           <span class="muted">{{ attachmentOrder.order_number }}</span>
         </div>
         <el-table :data="attachments" border stripe style="margin-top: 12px">
-          <el-table-column prop="filename" label="文件名" min-width="220" />
-          <el-table-column prop="created_at" label="上传时间" width="170" />
+          <el-table-column prop="filename" label="文件名" min-width="220" show-overflow-tooltip />
+          <el-table-column prop="created_at" label="上传时间" width="170" show-overflow-tooltip />
           <el-table-column label="操作" width="110" align="center">
             <template #default="{ row }">
               <el-button text type="danger" :icon="Delete" @click="removeAttachment(row)">删除</el-button>

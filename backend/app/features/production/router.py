@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 from ...core.paths import INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
+from ...shared.files import safe_filename
 from ..reconciliation.storage import SupplierStore
-from .models import INVENTORY_NAMES, INVENTORY_UNITS, InventoryItem
-from .storage import DuplicateInventoryCodeError, InventoryStore
+from .models import INVENTORY_NAMES, INVENTORY_UNITS, BomRecord, InventoryItem
+from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventoryStore
 
 
 def create_production_router(
@@ -32,6 +35,83 @@ def create_production_router(
     @router.get("/inventory-items", dependencies=[Depends(can("nav_production_inventory"))])
     def list_inventory_items() -> dict[str, Any]:
         return {"items": [item.to_dict() for item in inventory_store.list_items()]}
+
+    @router.get("/boms", dependencies=[Depends(can("nav_production_bom"))])
+    def list_boms() -> dict[str, Any]:
+        return {"items": [bom.to_dict() for bom in inventory_store.list_boms()]}
+
+    @router.get("/boms/{bom_id}", dependencies=[Depends(can("nav_production_bom"))])
+    def get_bom(bom_id: int) -> dict[str, Any]:
+        bom = inventory_store.get_bom(bom_id)
+        if bom is None:
+            raise HTTPException(status_code=404, detail="BOM不存在")
+        return {"bom": bom.to_dict()}
+
+    @router.get("/boms/{bom_id}/expand", dependencies=[Depends(can("nav_production_bom"))])
+    def expand_bom(bom_id: int, quantity: str = "1") -> dict[str, Any]:
+        try:
+            items = inventory_store.expand_bom(bom_id, quantity)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not items and inventory_store.get_bom(bom_id) is None:
+            raise HTTPException(status_code=404, detail="BOM不存在")
+        return {"items": items}
+
+    @router.get("/boms/{bom_id}/download", dependencies=[Depends(can("nav_production_bom"))])
+    def download_bom(bom_id: int, quantity: str = "1") -> Response:
+        bom = inventory_store.get_bom(bom_id)
+        if bom is None:
+            raise HTTPException(status_code=404, detail="BOM不存在")
+        try:
+            expanded = inventory_store.expand_bom(bom_id, quantity)
+            content = _build_bom_workbook(bom.to_dict(), expanded, quantity)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        parent = bom.parent_item or {}
+        stem = safe_filename(f"BOM_{parent.get('code') or bom.parent_item_id}_{bom.product_model}") + ".xlsx"
+        encoded = quote(stem)
+        return Response(
+            content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename={stem}; filename*=UTF-8''{encoded}"},
+        )
+
+    @router.post(
+        "/boms",
+        dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_save"))],
+    )
+    def create_bom(payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            bom = inventory_store.create_bom(BomRecord.from_dict(payload))
+        except DuplicateBomError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"bom": bom.to_dict()}
+
+    @router.patch(
+        "/boms/{bom_id}",
+        dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_save"))],
+    )
+    def update_bom(bom_id: int, payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            bom = inventory_store.update_bom(bom_id, BomRecord.from_dict(payload))
+        except DuplicateBomError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if bom is None:
+            raise HTTPException(status_code=404, detail="BOM不存在")
+        return {"bom": bom.to_dict()}
+
+    @router.delete(
+        "/boms/{bom_id}",
+        dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_delete"))],
+    )
+    def delete_bom(bom_id: int) -> dict[str, bool]:
+        if not inventory_store.delete_bom(bom_id):
+            raise HTTPException(status_code=404, detail="BOM不存在")
+        return {"ok": True}
 
     @router.post(
         "/inventory-items",
@@ -83,3 +163,146 @@ def _item_from_payload(payload: dict[str, Any], supplier_store: SupplierStore) -
         raise HTTPException(status_code=422, detail="供应商不存在")
     item.supplier_name = supplier.company_name
     return item
+
+
+def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], quantity: str) -> bytes:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:  # pragma: no cover - deployment dependency guard
+        raise RuntimeError("缺少openpyxl依赖，无法导出BOM Excel") from exc
+
+    workbook = Workbook()
+    detail = workbook.active
+    detail.title = "BOM明细"
+    demand = workbook.create_sheet("展开需求")
+    title_fill = PatternFill("solid", fgColor="174B80")
+    subtitle_fill = PatternFill("solid", fgColor="EAF2FB")
+    header_fill = PatternFill("solid", fgColor="D7E6F7")
+    section_fills = {
+        "ZC": PatternFill("solid", fgColor="F3F8FF"),
+        "LCM": PatternFill("solid", fgColor="F7FBF6"),
+        "FOG": PatternFill("solid", fgColor="FFF8EC"),
+        "COG": PatternFill("solid", fgColor="F7F2FF"),
+        "POG": PatternFill("solid", fgColor="F4F7F9"),
+    }
+    header_font = Font(bold=True, color="1F2937")
+    thin_border = Border(
+        left=Side(style="thin", color="C7D2E0"),
+        right=Side(style="thin", color="C7D2E0"),
+        top=Side(style="thin", color="C7D2E0"),
+        bottom=Side(style="thin", color="C7D2E0"),
+    )
+
+    detail.append(["BOM明细"])
+    detail.append(["父项", _item_label(bom.get("parent_item")), "产品型号", bom.get("product_model", ""), "备注", bom.get("remark", "")])
+    detail.append(["分区", "父项编码", "父项类别", "子件编码", "子件类别", "规格", "单位用量", "损耗率%", "单位", "备注"])
+    section_ranges: list[tuple[int, int, str]] = []
+    for section in bom.get("sections", []):
+        start_row = detail.max_row + 1
+        parent = section.get("parent_item") or {}
+        section_name = str(section.get("section", ""))
+        level = _section_level(section_name)
+        for component in section.get("components", []):
+            child = component.get("component_item") or {}
+            detail.append(
+                [
+                    f"{level} {section_name}" if section_name else "",
+                    parent.get("code", ""),
+                    parent.get("name", ""),
+                    f"{'    ' * (level - 1)}{child.get('code', '')}",
+                    child.get("name", ""),
+                    child.get("specification", ""),
+                    _number_or_text(component.get("quantity", "")),
+                    _number_or_text(component.get("loss_rate", "")),
+                    child.get("unit", ""),
+                    component.get("remark", ""),
+                ]
+            )
+        end_row = detail.max_row
+        if end_row >= start_row:
+            section_ranges.append((start_row, end_row, section_name))
+
+    demand.append(["展开需求"])
+    demand.append(["BOM", _item_label(bom.get("parent_item")), "产品型号", bom.get("product_model", ""), "展开数量", _number_or_text(quantity)])
+    demand.append(["层级", "物料编码", "物料类别", "规格", "单位用量", "损耗率%", "毛需求", "单位", "备注"])
+    for row in expanded:
+        item = row.get("item") or {}
+        level = int(row.get("level") or 1)
+        demand.append(
+            [
+                level,
+                f"{'    ' * (level - 1)}{item.get('code', '')}",
+                item.get("name", ""),
+                item.get("specification", ""),
+                _number_or_text(row.get("quantity", "")),
+                _number_or_text(row.get("loss_rate", "")),
+                _number_or_text(row.get("gross_quantity", "")),
+                item.get("unit", ""),
+                row.get("remark", ""),
+            ]
+        )
+
+    for sheet in (detail, demand):
+        sheet.freeze_panes = "A4"
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=sheet.max_column)
+        sheet["A1"].fill = title_fill
+        sheet["A1"].font = Font(bold=True, size=15, color="FFFFFF")
+        sheet["A1"].alignment = Alignment(horizontal="center")
+        for cell in sheet[2]:
+            cell.fill = subtitle_fill
+            cell.font = Font(bold=True, color="1F2937")
+        for cell in sheet[3]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center")
+        for row in sheet.iter_rows(min_row=1, max_row=sheet.max_row, max_col=sheet.max_column):
+            for cell in row:
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="center", wrap_text=False)
+        for col_idx in range(1, sheet.max_column + 1):
+            width = max(len(str(sheet.cell(row=row_idx, column=col_idx).value or "")) for row_idx in range(1, sheet.max_row + 1))
+            sheet.column_dimensions[get_column_letter(col_idx)].width = min(max(width + 3, 10), 28)
+        sheet.row_dimensions[1].height = 24
+
+    for start_row, end_row, section_name in section_ranges:
+        fill = section_fills.get(section_name, PatternFill("solid", fgColor="FFFFFF"))
+        for row_idx in range(start_row, end_row + 1):
+            for col_idx in range(1, detail.max_column + 1):
+                detail.cell(row=row_idx, column=col_idx).fill = fill
+        if end_row > start_row:
+            for col_idx in (1, 2, 3):
+                detail.merge_cells(start_row=start_row, start_column=col_idx, end_row=end_row, end_column=col_idx)
+                detail.cell(row=start_row, column=col_idx).alignment = Alignment(horizontal="center", vertical="center")
+
+    for row_idx in range(4, demand.max_row + 1):
+        level = int(demand.cell(row=row_idx, column=1).value or 1)
+        fill_color = "FFFFFF" if level % 2 else "F8FAFC"
+        for col_idx in range(1, demand.max_column + 1):
+            demand.cell(row=row_idx, column=col_idx).fill = PatternFill("solid", fgColor=fill_color)
+        demand.cell(row=row_idx, column=1).alignment = Alignment(horizontal="center", vertical="center")
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def _item_label(item: dict[str, Any] | None) -> str:
+    if not item:
+        return ""
+    spec = f" / {item.get('specification', '')}" if item.get("specification") else ""
+    return f"{item.get('name', '')} · {item.get('code', '')}{spec}"
+
+
+def _number_or_text(value: Any) -> Any:
+    text = str(value)
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return value
+
+
+def _section_level(section: str) -> int:
+    levels = {"ZC": 1, "LCM": 2, "FOG": 3, "COG": 4, "POG": 5}
+    return levels.get(section, 1)

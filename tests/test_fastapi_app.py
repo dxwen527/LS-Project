@@ -1,7 +1,9 @@
 import unittest
 import os
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import patch
 
 from docx import Document
@@ -801,6 +803,10 @@ class FastApiAppFactoryTest(unittest.TestCase):
                 )
             )
             self._login(client)
+            names = client.get("/api/production/inventory-names")
+            self.assertEqual(names.status_code, 200)
+            self.assertEqual(names.json()["items"], ["ZC", "LCM", "FOG", "COG", "POG", "LCD", "上POL", "下POL", "IC", "FPC", "BL", "OCA", "盖板", "硅胶", "辅料"])
+            self.assertNotIn("模组（LCM）", names.json()["items"])
             supplier = client.post(
                 "/api/reconciliation/suppliers",
                 json={
@@ -817,7 +823,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             created = client.post(
                 "/api/production/inventory-items",
                 json={
-                    "name": "模组（LCM）",
+                    "name": "LCM",
                     "code": "INV-LCM-001",
                     "specification": "LC0688L02FBI0",
                     "supplier_id": supplier["id"],
@@ -829,7 +835,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(created.status_code, 200)
             item = created.json()["item"]
             self.assertNotIn("category", item)
-            self.assertEqual(item["name"], "模组（LCM）")
+            self.assertEqual(item["name"], "LCM")
             self.assertEqual(item["code"], "INV-LCM-001")
             self.assertEqual(item["supplier_name"], "深圳测试供应商")
             self.assertEqual(item["quantity"], "0")
@@ -837,7 +843,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             duplicate = client.post(
                 "/api/production/inventory-items",
                 json={
-                    "name": "模组（LCM）",
+                    "name": "LCM",
                     "code": "INV-LCM-001",
                     "specification": "LC0688L02FBI0-B",
                     "supplier_id": supplier["id"],
@@ -856,7 +862,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             updated = client.patch(
                 f"/api/production/inventory-items/{item['id']}",
                 json={
-                    "name": "玻璃（LCD）",
+                    "name": "LCD",
                     "code": "INV-LCD-001",
                     "specification": "6.88",
                     "supplier_id": supplier["id"],
@@ -867,7 +873,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             )
             self.assertEqual(updated.status_code, 200)
             self.assertNotIn("category", updated.json()["item"])
-            self.assertEqual(updated.json()["item"]["name"], "玻璃（LCD）")
+            self.assertEqual(updated.json()["item"]["name"], "LCD")
             self.assertEqual(updated.json()["item"]["unit"], "卷")
             self.assertEqual(updated.json()["item"]["quantity"], "1200.5")
 
@@ -889,7 +895,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             )
             self._login(client)
 
-            missing = client.post("/api/production/inventory-items", json={"name": "模组（LCM）"})
+            missing = client.post("/api/production/inventory-items", json={"name": "LCM"})
             self.assertEqual(missing.status_code, 422)
             self.assertEqual(missing.json()["detail"], "请填写存货名称、存货编码、供应商和单位")
 
@@ -923,7 +929,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             negative_quantity = client.post(
                 "/api/production/inventory-items",
                 json={
-                    "name": "模组（LCM）",
+                    "name": "LCM",
                     "code": "INV-002",
                     "specification": "",
                     "supplier_id": supplier["id"],
@@ -938,7 +944,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             invalid_unit = client.post(
                 "/api/production/inventory-items",
                 json={
-                    "name": "上偏光片（上POL）",
+                    "name": "上POL",
                     "code": "INV-003",
                     "specification": "",
                     "supplier_id": supplier["id"],
@@ -949,6 +955,222 @@ class FastApiAppFactoryTest(unittest.TestCase):
             )
             self.assertEqual(invalid_unit.status_code, 422)
             self.assertEqual(invalid_unit.json()["detail"], "单位不在允许范围内")
+
+    def test_bom_management_crud_validates_levels_expands_and_downloads_workbook(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            names = client.get("/api/production/inventory-names")
+            self.assertIn("FOG", names.json()["items"])
+            self.assertIn("硅胶", names.json()["items"])
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "深圳测试供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+
+            def create_inventory(name: str, code: str) -> dict[str, Any]:
+                return client.post(
+                    "/api/production/inventory-items",
+                    json={
+                        "name": name,
+                        "code": code,
+                        "specification": code,
+                        "supplier_id": supplier["id"],
+                        "unit": "PCS",
+                        "quantity": "0",
+                        "remark": "",
+                    },
+                ).json()["item"]
+
+            zc = create_inventory("ZC", "ZC-001")
+            lcm = create_inventory("LCM", "LCM-001")
+            oca = create_inventory("OCA", "OCA-001")
+            cover = create_inventory("盖板", "TP-001")
+            fog = create_inventory("FOG", "FOG-001")
+            bl = create_inventory("BL", "BL-001")
+            cog = create_inventory("COG", "COG-001")
+            fpc = create_inventory("FPC", "FPC-001")
+            silicone = create_inventory("硅胶", "SIL-001")
+            pog = create_inventory("POG", "POG-001")
+            ic = create_inventory("IC", "IC-001")
+            lcd = create_inventory("LCD", "LCD-001")
+            upper_pol = create_inventory("上POL", "UPOL-001")
+            lower_pol = create_inventory("下POL", "LPOL-001")
+
+            created = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": zc["id"],
+                    "product_model": "LC043011SBI1",
+                    "remark": "总成BOM",
+                    "components": [
+                        {
+                            "section": "ZC",
+                            "parent_item_id": zc["id"],
+                            "component_item_id": lcm["id"],
+                            "quantity": "1",
+                            "loss_rate": "2",
+                            "remark": "主模组",
+                        },
+                        {"section": "ZC", "parent_item_id": zc["id"], "component_item_id": oca["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "ZC", "parent_item_id": zc["id"], "component_item_id": cover["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": fog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": bl["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "FOG", "parent_item_id": fog["id"], "component_item_id": cog["id"], "quantity": "1", "loss_rate": "5", "remark": ""},
+                        {"section": "FOG", "parent_item_id": fog["id"], "component_item_id": fpc["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "FOG", "parent_item_id": fog["id"], "component_item_id": silicone["id"], "quantity": "0.5", "loss_rate": "0", "remark": ""},
+                        {"section": "COG", "parent_item_id": cog["id"], "component_item_id": pog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "COG", "parent_item_id": cog["id"], "component_item_id": ic["id"], "quantity": "2", "loss_rate": "0", "remark": ""},
+                        {"section": "POG", "parent_item_id": pog["id"], "component_item_id": lcd["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "POG", "parent_item_id": pog["id"], "component_item_id": upper_pol["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "POG", "parent_item_id": pog["id"], "component_item_id": lower_pol["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            )
+            self.assertEqual(created.status_code, 200)
+            bom = created.json()["bom"]
+            self.assertEqual(bom["parent_item"]["code"], "ZC-001")
+            self.assertEqual(bom["component_count"], 3)
+            self.assertEqual(bom["components"][0]["component_item"]["name"], "LCM")
+            self.assertEqual(bom["components"][3]["parent_item"]["name"], "LCM")
+            self.assertEqual([section["section"] for section in bom["sections"]], ["ZC", "LCM", "FOG", "COG", "POG"])
+
+            duplicate = client.post(
+                "/api/production/boms",
+                json={"parent_item_id": zc["id"], "product_model": "LC043011SBI1", "components": []},
+            )
+            self.assertEqual(duplicate.status_code, 422)
+            self.assertEqual(duplicate.json()["detail"], "BOM已存在")
+
+            invalid_level = client.patch(
+                f"/api/production/boms/{bom['id']}",
+                json={
+                    "parent_item_id": zc["id"],
+                    "product_model": "LC043011SBI1",
+                    "components": [
+                        {"section": "ZC", "parent_item_id": zc["id"], "component_item_id": ic["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            )
+            self.assertEqual(invalid_level.status_code, 422)
+            self.assertEqual(invalid_level.json()["detail"], "ZC不能包含IC")
+
+            expanded = client.get(f"/api/production/boms/{bom['id']}/expand?quantity=10")
+            self.assertEqual(expanded.status_code, 200)
+            by_code = {row["item"]["code"]: row for row in expanded.json()["items"]}
+            self.assertEqual(by_code["LCM-001"]["gross_quantity"], "10.2")
+            self.assertEqual(by_code["COG-001"]["gross_quantity"], "10.71")
+            self.assertEqual(by_code["IC-001"]["gross_quantity"], "21.42")
+            self.assertEqual(by_code["SIL-001"]["gross_quantity"], "5.1")
+            self.assertEqual(by_code["LCD-001"]["level"], 5)
+
+            listed = client.get("/api/production/boms")
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(len(listed.json()["items"]), 1)
+
+            lcm_created = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": lcm["id"],
+                    "product_model": "LCM-STANDALONE",
+                    "remark": "单独LCM BOM",
+                    "components": [
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": fog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": bl["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            )
+            self.assertEqual(lcm_created.status_code, 200)
+            listed = client.get("/api/production/boms")
+            self.assertEqual([item["parent_item"]["name"] for item in listed.json()["items"]], ["LCM", "ZC"])
+
+            downloaded = client.get(f"/api/production/boms/{bom['id']}/download?quantity=10")
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(downloaded.headers["content-type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.assertIn("BOM_ZC-001_LC043011SBI1", downloaded.headers["content-disposition"])
+            self.assertTrue(downloaded.content.startswith(b"PK"))
+            from openpyxl import load_workbook
+
+            workbook = load_workbook(BytesIO(downloaded.content))
+            self.assertEqual(workbook.sheetnames, ["BOM明细", "展开需求"])
+            self.assertIn("A4:A6", [str(range_item) for range_item in workbook["BOM明细"].merged_cells.ranges])
+            self.assertIn("B4:B6", [str(range_item) for range_item in workbook["BOM明细"].merged_cells.ranges])
+            self.assertEqual(workbook["BOM明细"]["A4"].value, "1 ZC")
+            self.assertEqual(workbook["BOM明细"]["D7"].value, "    FOG-001")
+            self.assertEqual(workbook["展开需求"]["G6"].value, 10.71)
+            self.assertEqual(workbook["展开需求"]["B6"].value, "        COG-001")
+
+            deleted = client.delete(f"/api/production/boms/{bom['id']}")
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(deleted.json(), {"ok": True})
+
+    def test_bom_management_requires_permissions(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+            accounts_db = Path(tmpdir) / "accounts.sqlite3"
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            admin = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    accounts_db_path=accounts_db,
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(admin)
+            role_id = admin.post("/api/accounts/roles", json={"name": "BOM只读", "is_active": True}).json()["role"]["id"]
+            admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_production_bom"]})
+            admin.post(
+                "/api/accounts/users",
+                json={"username": "bom_reader", "password": "reader-password", "name": "BOM只读", "role_id": role_id},
+            )
+
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    accounts_db_path=accounts_db,
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self.assertEqual(client.post("/api/auth/login", json={"username": "bom_reader", "password": "reader-password"}).status_code, 200)
+            self.assertEqual(client.get("/api/production/boms").status_code, 200)
+            self.assertEqual(client.get("/api/production/boms/1/download").status_code, 404)
+            self.assertEqual(client.post("/api/production/boms", json={}).status_code, 403)
+            self.assertEqual(client.delete("/api/production/boms/1").status_code, 403)
+
+            no_bom_role_id = admin.post("/api/accounts/roles", json={"name": "无BOM权限", "is_active": True}).json()["role"]["id"]
+            admin.put(f"/api/accounts/roles/{no_bom_role_id}/permissions", json={"permissions": ["nav_contract_history"]})
+            admin.post(
+                "/api/accounts/users",
+                json={"username": "no_bom", "password": "no-bom-password", "name": "无BOM权限", "role_id": no_bom_role_id},
+            )
+            no_bom_client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    accounts_db_path=accounts_db,
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self.assertEqual(no_bom_client.post("/api/auth/login", json={"username": "no_bom", "password": "no-bom-password"}).status_code, 200)
+            self.assertEqual(no_bom_client.get("/api/production/boms/1/download").status_code, 403)
 
     def test_order_header_ignores_submitted_company_info(self):
         header = OrderHeader.from_dict(

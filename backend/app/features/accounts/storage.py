@@ -28,6 +28,8 @@ PERMISSION_CATALOG = [
     {"codename": "action_contract_view_amount", "name": "查看合计金额", "kind": "action", "group": "历史加工单"},
     {"codename": "action_inventory_save", "name": "新增和编辑存货", "kind": "action", "group": "存货明细"},
     {"codename": "action_inventory_delete", "name": "删除存货", "kind": "action", "group": "存货明细"},
+    {"codename": "action_bom_save", "name": "新增和编辑BOM", "kind": "action", "group": "BOM管理"},
+    {"codename": "action_bom_delete", "name": "删除BOM", "kind": "action", "group": "BOM管理"},
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]

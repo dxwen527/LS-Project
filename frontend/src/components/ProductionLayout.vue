@@ -1,6 +1,6 @@
 <template>
   <InventoryItemsView v-if="view === 'inventory'" :user="user" />
-  <BomManagementView v-else />
+  <BomManagementView v-else :user="user" />
 </template>
 
 <script setup lang="ts">

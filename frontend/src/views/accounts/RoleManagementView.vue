@@ -7,9 +7,9 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
       <el-table :data="pageItems" border stripe style="margin-top: 12px">
-        <el-table-column prop="name" label="角色名称" />
-        <el-table-column label="状态" width="120" align="center"><template #default="{ row }"><el-tag :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? '启用' : '停用' }}</el-tag></template></el-table-column>
-        <el-table-column label="权限数量" width="120" align="right"><template #default="{ row }">{{ row.permissions.length }}</template></el-table-column>
+        <el-table-column prop="name" label="角色名称" show-overflow-tooltip />
+        <el-table-column label="状态" width="120" align="center" show-overflow-tooltip><template #default="{ row }"><el-tag :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? '启用' : '停用' }}</el-tag></template></el-table-column>
+        <el-table-column label="权限数量" width="120" align="right" show-overflow-tooltip><template #default="{ row }">{{ row.permissions.length }}</template></el-table-column>
         <el-table-column label="操作" width="170" align="center"><template #default="{ row }"><el-button size="small" @click="openEdit(row)">编辑</el-button><el-button size="small" type="danger" @click="remove(row)">删除</el-button></template></el-table-column>
       </el-table>
       <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="prev, pager, next, total" :page-size="10" :total="filtered.length" v-model:current-page="page" />

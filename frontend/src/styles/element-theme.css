@@ -24,3 +24,19 @@
   --el-table-header-bg-color: #f5f7fb;
   --el-table-header-text-color: #1f2937;
 }
+
+.el-table .cell {
+  cursor: default;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.el-table .el-table__row,
+.el-table .el-table__cell {
+  cursor: default;
+}
+
+.el-table th.el-table__cell > .cell {
+  text-align: center;
+}

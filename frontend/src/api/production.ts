@@ -13,6 +13,67 @@ export interface InventoryItem {
 
 export type InventoryItemPayload = Omit<InventoryItem, 'id' | 'created_at' | 'supplier_name'>;
 
+export interface BomItemSummary {
+  id: number;
+  name: string;
+  code: string;
+  specification: string;
+  unit: string;
+}
+
+export interface BomComponent {
+  id?: number;
+  parent_item_id: number;
+  parent_item?: BomItemSummary | null;
+  section: string;
+  component_item_id: number;
+  component_item: BomItemSummary | null;
+  quantity: string;
+  loss_rate: string;
+  remark: string;
+}
+
+export interface BomRecord {
+  id: number;
+  parent_item_id: number;
+  parent_item: BomItemSummary | null;
+  product_model: string;
+  remark: string;
+  components: BomComponent[];
+  sections: Array<{
+    section: string;
+    parent_item_id: number;
+    parent_item: BomItemSummary | null;
+    components: BomComponent[];
+  }>;
+  component_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BomPayload {
+  parent_item_id: number;
+  product_model: string;
+  remark: string;
+  components: Array<{
+    parent_item_id: number;
+    section: string;
+    component_item_id: number;
+    quantity: string;
+    loss_rate: string;
+    remark: string;
+  }>;
+}
+
+export interface BomExpansionRow {
+  level: number;
+  item: BomItemSummary;
+  quantity: string;
+  loss_rate: string;
+  gross_quantity: string;
+  remark: string;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...options });
   const payload = await response.json().catch(() => ({}));
@@ -33,5 +94,12 @@ export const productionApi = {
   listInventory: () => request<{ items: InventoryItem[] }>('/api/production/inventory-items'),
   createInventory: (payload: InventoryItemPayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
   updateInventory: (id: number, payload: InventoryItemPayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
-  deleteInventory: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-items/${id}`, { method: 'DELETE' })
+  deleteInventory: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-items/${id}`, { method: 'DELETE' }),
+  listBoms: () => request<{ items: BomRecord[] }>('/api/production/boms'),
+  getBom: (id: number) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`),
+  createBom: (payload: BomPayload) => request<{ bom: BomRecord }>('/api/production/boms', json('POST', payload)),
+  updateBom: (id: number, payload: BomPayload) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`, json('PATCH', payload)),
+  deleteBom: (id: number) => request<{ ok: boolean }>(`/api/production/boms/${id}`, { method: 'DELETE' }),
+  expandBom: (id: number, quantity = '1') => request<{ items: BomExpansionRow[] }>(`/api/production/boms/${id}/expand?quantity=${encodeURIComponent(quantity)}`),
+  downloadBomUrl: (id: number, quantity = '1') => `/api/production/boms/${id}/download?quantity=${encodeURIComponent(quantity)}`
 };

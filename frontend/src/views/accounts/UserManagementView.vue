@@ -10,13 +10,13 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
       <el-table :data="pageItems" border stripe style="margin-top: 12px">
-        <el-table-column prop="username" label="账号" min-width="130" />
-        <el-table-column prop="name" label="姓名" min-width="120" />
-        <el-table-column prop="role_name" label="角色" min-width="140" />
-        <el-table-column label="联系方式" min-width="170">
+        <el-table-column prop="username" label="账号" min-width="130" show-overflow-tooltip />
+        <el-table-column prop="name" label="姓名" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="role_name" label="角色" min-width="140" show-overflow-tooltip />
+        <el-table-column label="联系方式" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">{{ row.phone || row.email || '-' }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="100" align="center">
+        <el-table-column label="状态" width="100" align="center" show-overflow-tooltip>
           <template #default="{ row }"><el-tag :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? '启用' : '停用' }}</el-tag></template>
         </el-table-column>
         <el-table-column label="操作" width="250" align="center">

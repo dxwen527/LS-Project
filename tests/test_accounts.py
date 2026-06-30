@@ -161,6 +161,8 @@ class AccountAuthenticationTest(unittest.TestCase):
             self.assertEqual(by_code["nav_production_bom"]["name"], "BOM管理")
             self.assertEqual(by_code["action_inventory_save"]["group"], "存货明细")
             self.assertEqual(by_code["action_inventory_delete"]["group"], "存货明细")
+            self.assertEqual(by_code["action_bom_save"]["group"], "BOM管理")
+            self.assertEqual(by_code["action_bom_delete"]["group"], "BOM管理")
 
             role_id = admin.post("/api/accounts/roles", json={"name": "存货只读", "is_active": True}).json()["role"]["id"]
             admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_production_inventory"]})

@@ -1,5 +1,6 @@
 fastapi
 httpx
+openpyxl
 python-docx
 python-multipart
 uvicorn
