@@ -34,13 +34,10 @@ ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]
 
 
 class AccountStore:
-    def __init__(self, db_path: str | Path, initial_admin_password: str):
-        if not initial_admin_password:
-            raise RuntimeError("必须设置 INITIAL_ADMIN_PASSWORD 后才能启动服务。")
+    def __init__(self, db_path: str | Path, initial_admin_password: str = ""):
         self.db_path = Path(db_path)
-        self.initial_admin_password = initial_admin_password
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+        self._init_db(initial_admin_password)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
@@ -48,7 +45,7 @@ class AccountStore:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
-    def _init_db(self) -> None:
+    def _init_db(self, initial_admin_password: str) -> None:
         with self._connect() as connection:
             connection.executescript(
                 """
@@ -95,11 +92,13 @@ class AccountStore:
                 role_id = int(role["id"])
             admin = connection.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()
             if admin is None:
+                if not initial_admin_password:
+                    raise RuntimeError("首次启动必须设置 INITIAL_ADMIN_PASSWORD 以创建 admin 账号。已有 admin 账号的数据库无需继续设置。")
                 connection.execute(
                     """INSERT INTO users
                     (username, password_hash, name, phone, email, role_id, is_active, is_superuser, created_at)
                     VALUES (?, ?, ?, '', '', ?, 1, 1, ?)""",
-                    ("admin", _hash_password(self.initial_admin_password), "系统管理员", role_id, _now()),
+                    ("admin", _hash_password(initial_admin_password), "系统管理员", role_id, _now()),
                 )
 
     def authenticate(self, username: str, password: str) -> dict[str, Any] | None:

@@ -46,7 +46,7 @@ python3 -m venv .venv
 
 ## Docker 部署
 
-首次启动前必须设置初始管理员密码。复制 `.env.example` 为 `.env` 后，修改 `INITIAL_ADMIN_PASSWORD`；正式 HTTPS 站点请把 `SESSION_COOKIE_SECURE` 改为 `true`。
+新数据库首次启动前需要设置初始管理员密码，用于创建 `admin` 账号。数据库里已经存在 `admin` 后，后续启动会直接使用数据库中的账号密码，不再要求设置 `INITIAL_ADMIN_PASSWORD`。正式 HTTPS 站点请把 `SESSION_COOKIE_SECURE` 改为 `true`。
 
 生产环境使用 Docker 启动：
 
@@ -56,7 +56,7 @@ docker compose up -d --build
 
 服务默认运行在 `http://服务器地址:8000`。订单数据库和生成的 Word 会持久化在宿主机的 `app_data/` 目录。
 
-首次启动后使用账号 `admin` 和 `INITIAL_ADMIN_PASSWORD` 的值登录。账号管理中可创建其他用户、角色并分配菜单与操作权限。
+首次启动后使用账号 `admin` 和首次设置的 `INITIAL_ADMIN_PASSWORD` 值登录。账号管理中可创建其他用户、角色并分配菜单与操作权限。
 
 ## 构建前端
 

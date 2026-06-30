@@ -28,6 +28,23 @@ class AccountAuthenticationTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "INITIAL_ADMIN_PASSWORD"):
                 create_app(frontend_dist=Path(tmpdir) / "dist", accounts_db_path=Path(tmpdir) / "accounts.sqlite3")
 
+    def test_existing_admin_account_allows_start_without_initial_password(self):
+        with TemporaryDirectory() as tmpdir:
+            accounts_db = Path(tmpdir) / "accounts.sqlite3"
+            with patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+                self._client(tmpdir)
+
+            with patch.dict(os.environ, {}, clear=True):
+                client = TestClient(
+                    create_app(
+                        frontend_dist=Path(tmpdir) / "dist",
+                        accounts_db_path=accounts_db,
+                    )
+                )
+
+            login = client.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"})
+            self.assertEqual(login.status_code, 200)
+
     def test_local_env_file_can_provide_initial_admin_password(self):
         with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {}, clear=True):
             env_path = Path(tmpdir) / ".env"

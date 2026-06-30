@@ -4,7 +4,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?请先设置 INITIAL_ADMIN_PASSWORD}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
     volumes:
       - ./app_data:/app/app_data

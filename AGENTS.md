@@ -6,7 +6,7 @@
 
 目前要做的功能如下：
 - BOM管理
-    - 建立物料明细表，物料明细会分为这些类别：总成（ZC）、模组（LCM）、玻璃（LCD）、上下偏光片（上下POL）、IC、排线（FPC）、硅胶、OCA、盖板/TP、辅料
+    - 建立物料明细表，物料明细会分为这些类别总成（ZC）、模组（LCM）、玻璃（LCD）、上下偏光片（上下POL）、IC、排线（FPC）、硅胶、OCA、盖板/TP、辅料
     - 手动新建多级BOM，级别如下：
         总成由LCM+OCA+盖板+其他辅料组成
         LCM由FOG+背光组成
@@ -35,7 +35,7 @@
 - 后端托管 `frontend/dist`，Docker 构建会先构建前端再复制产物到运行镜像。
 
 ## 技术与入口
-
+- 本项目使用的环境是当前目录下的.venv
 - 后端：Python、FastAPI、Uvicorn，入口为 `app.py`，应用工厂为 `backend/app/main.py:create_app`。
 - 前端：Vue 3、Vite、TypeScript、Element Plus，源码位于 `frontend/src/`。
 - 文档生成：`python-docx`，核心逻辑位于 `backend/app/features/contracts/generator.py`。
