@@ -67,7 +67,7 @@ import { suppliersApi, type Supplier, type SupplierPayload } from '../../api/sup
 const suppliers = ref<Supplier[]>([]);
 const query = ref('');
 const page = ref(1);
-const pageSize = 10;
+const pageSize = 15;
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);

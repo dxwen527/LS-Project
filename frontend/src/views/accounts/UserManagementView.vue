@@ -27,7 +27,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="prev, pager, next, total" :page-size="10" :total="filtered.length" v-model:current-page="page" />
+      <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="prev, pager, next, total" :page-size="pageSize" :total="filtered.length" v-model:current-page="page" />
     </el-card>
 
     <el-dialog v-model="editing" :title="form.id ? '编辑用户' : '新增用户'" width="520px">
@@ -61,6 +61,7 @@ const users = ref<AccountUser[]>([]);
 const roles = ref<AccountRole[]>([]);
 const query = ref('');
 const page = ref(1);
+const pageSize = 15;
 const error = ref('');
 const editing = ref(false);
 const passwordOpen = ref(false);
@@ -68,7 +69,7 @@ const passwordUser = ref<AccountUser | null>(null);
 const newPassword = ref('');
 const form = reactive({ id: 0, username: '', name: '', password: '', role_id: 0, phone: '', email: '', is_active: true });
 const filtered = computed(() => users.value.filter((user) => `${user.username} ${user.name} ${user.role_name}`.toLowerCase().includes(query.value.toLowerCase())));
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * 10, page.value * 10));
+const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 watch(query, () => { page.value = 1; });
 
 async function load(): Promise<void> {

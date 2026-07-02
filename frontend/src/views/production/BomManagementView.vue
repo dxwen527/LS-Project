@@ -10,7 +10,7 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
 
-      <el-table :data="filteredBoms" border stripe class="bom-table">
+      <el-table :data="pageBoms" border stripe class="bom-table">
         <el-table-column label="父项" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ itemLabel(row.parent_item) }}</template>
         </el-table-column>
@@ -24,13 +24,22 @@
         <el-table-column prop="updated_at" label="更新时间" width="170" show-overflow-tooltip />
         <el-table-column label="操作" width="260" align="center" fixed="right">
           <template #default="{ row }">
-            <el-button text type="primary" :icon="View" @click="openDetail(row, 'view')">查看</el-button>
-            <el-button v-if="canSave" text type="primary" :icon="Edit" @click="openDetail(row, 'edit')">编辑</el-button>
-            <el-button text type="primary" :icon="Download" @click="downloadBom(row)">下载</el-button>
-            <el-button v-if="canDelete" text type="danger" :icon="Delete" @click="removeBom(row)">删除</el-button>
+            <div class="operation-actions">
+              <el-button text type="primary" :icon="View" @click="openDetail(row, 'view')">查看</el-button>
+              <el-button v-if="canSave" text type="primary" :icon="Edit" @click="openDetail(row, 'edit')">编辑</el-button>
+              <el-button v-if="canDelete" text type="danger" :icon="Delete" @click="removeBom(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        v-if="filteredBoms.length"
+        style="margin-top: 14px; justify-content: flex-end"
+        layout="prev, pager, next, total"
+        :page-size="pageSize"
+        :total="filteredBoms.length"
+        v-model:current-page="page"
+      />
     </el-card>
 
     <el-dialog v-model="dialogOpen" :close-on-click-modal="false" width="1180px" class="bom-dialog">
@@ -131,7 +140,7 @@
 <script setup lang="ts">
 import { Delete, Download, Edit, Plus, Refresh, View } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import type { AccountUser } from '../../api/accounts';
 import { productionApi, type BomExpansionRow, type BomItemSummary, type BomPayload, type BomRecord, type InventoryItem } from '../../api/production';
 import { canAccess } from '../../composables/usePermissions';
@@ -161,6 +170,8 @@ const parentFromPrevious: Record<SectionName, string | null> = {
 const boms = ref<BomRecord[]>([]);
 const inventoryItems = ref<InventoryItem[]>([]);
 const query = ref('');
+const page = ref(1);
+const pageSize = 15;
 const error = ref('');
 const dialogOpen = ref(false);
 const dialogMode = ref<DialogMode>('view');
@@ -187,6 +198,7 @@ const filteredBoms = computed(() => {
   if (!keyword) return boms.value;
   return boms.value.filter((bom) => `${itemLabel(bom.parent_item)} ${bom.product_model} ${bom.remark}`.toLowerCase().includes(keyword));
 });
+const pageBoms = computed(() => filteredBoms.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 const dialogTitle = computed(() => (dialogMode.value === 'create' ? '新增BOM' : dialogMode.value === 'edit' ? '编辑BOM' : '查看BOM'));
 const dialogSubtitle = computed(() => {
   if (!form.id) return '在一个弹窗内完成产品BOM层级维护';
@@ -196,6 +208,8 @@ const dialogSubtitle = computed(() => {
 function optionalText(value: string): string {
   return value || '-';
 }
+
+watch(query, () => { page.value = 1; });
 
 function itemLabel(item: BomItemSummary | InventoryItem | null | undefined): string {
   if (!item) return '-';
@@ -275,6 +289,7 @@ async function load(): Promise<void> {
     const [bomResponse, inventoryResponse] = await Promise.all([productionApi.listBoms(), productionApi.listInventory()]);
     boms.value = bomResponse.items;
     inventoryItems.value = inventoryResponse.items;
+    if ((page.value - 1) * pageSize >= boms.value.length) page.value = 1;
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : 'BOM加载失败';
   }
@@ -363,10 +378,6 @@ async function loadExpansion(): Promise<void> {
   }
 }
 
-function downloadBom(row: BomRecord): void {
-  triggerDownload(productionApi.downloadBomUrl(row.id, '1'));
-}
-
 function downloadCurrent(): void {
   if (!form.id) return;
   triggerDownload(productionApi.downloadBomUrl(form.id, expandQuantity.value || '1'));
@@ -387,6 +398,18 @@ onMounted(load);
 <style scoped>
 .bom-table {
   margin-top: 12px;
+}
+
+.operation-actions {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.operation-actions :deep(.el-button) {
+  margin-left: 0;
 }
 
 .dialog-titlebar,

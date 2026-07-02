@@ -12,7 +12,7 @@
         <el-table-column label="权限数量" width="120" align="right" show-overflow-tooltip><template #default="{ row }">{{ row.permissions.length }}</template></el-table-column>
         <el-table-column label="操作" width="170" align="center"><template #default="{ row }"><el-button size="small" @click="openEdit(row)">编辑</el-button><el-button size="small" type="danger" @click="remove(row)">删除</el-button></template></el-table-column>
       </el-table>
-      <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="prev, pager, next, total" :page-size="10" :total="filtered.length" v-model:current-page="page" />
+      <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="prev, pager, next, total" :page-size="pageSize" :total="filtered.length" v-model:current-page="page" />
     </el-card>
 
     <el-dialog v-model="editing" :title="form.id ? '编辑角色' : '新增角色'" width="420px">
@@ -33,11 +33,12 @@ import { accountsApi, type AccountRole } from '../../api/accounts';
 const roles = ref<AccountRole[]>([]);
 const query = ref('');
 const page = ref(1);
+const pageSize = 15;
 const error = ref('');
 const editing = ref(false);
 const form = reactive({ id: 0, name: '', is_active: true });
 const filtered = computed(() => roles.value.filter((role) => role.name.includes(query.value)));
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * 10, page.value * 10));
+const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 watch(query, () => { page.value = 1; });
 async function load(): Promise<void> { try { error.value = ''; roles.value = (await accountsApi.roles()).items; } catch (exception) { error.value = exception instanceof Error ? exception.message : '角色加载失败'; } }
 function openCreate(): void { Object.assign(form, { id: 0, name: '', is_active: true }); editing.value = true; }
