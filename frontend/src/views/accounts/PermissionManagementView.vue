@@ -33,7 +33,7 @@
 </template>
 
 <script setup lang="ts">
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, ref } from 'vue';
 import { accountsApi, type AccountRole, type PermissionItem } from '../../api/accounts';
 const roles = ref<AccountRole[]>([]);
@@ -67,12 +67,13 @@ async function save(): Promise<void> {
   if (!selectedRole.value) return;
   saving.value = true;
   try {
+    error.value = '';
     const updated = await accountsApi.savePermissions(selectedRole.value.id, selectedPermissions.value);
     roles.value = roles.value.map((role) => role.id === updated.role.id ? updated.role : role);
     selectRole(updated.role.id);
     ElMessage.success('权限已保存。');
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '权限保存失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '权限保存失败', '保存失败', { type: 'error' });
   } finally {
     saving.value = false;
   }

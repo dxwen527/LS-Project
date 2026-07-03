@@ -4,6 +4,7 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
+from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
 from .models import BomComponent, BomRecord, InventoryItem
 
 
@@ -25,9 +26,11 @@ ALLOWED_COMPONENTS = {
 
 
 class InventoryStore:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: str | Path | DatabaseConfig):
+        self.database = normalize_database_config(db_path)
+        self.db_path = self.database.sqlite_path
+        if self.database.backend == "sqlite" and self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def list_items(self) -> list[InventoryItem]:
@@ -87,10 +90,12 @@ class InventoryStore:
                             item.remark,
                         ),
                     )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "inventory_items.code" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateInventoryCodeError("存货编码已存在") from exc
-                raise
+                raise DuplicateInventoryCodeError("存货编码已存在") from exc
             conn.commit()
             row = conn.execute(
                 """
@@ -160,10 +165,12 @@ class InventoryStore:
                             item_id,
                         ),
                     )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "inventory_items.code" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateInventoryCodeError("存货编码已存在") from exc
-                raise
+                raise DuplicateInventoryCodeError("存货编码已存在") from exc
             if result.rowcount != 1:
                 return None
             conn.commit()
@@ -218,10 +225,12 @@ class InventoryStore:
                     """,
                     (bom.parent_item_id, bom.product_model, bom.remark),
                 )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "bom_records.parent_item_id" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateBomError("BOM已存在") from exc
-                raise
+                raise DuplicateBomError("BOM已存在") from exc
             bom_id = int(cursor.lastrowid)
             self._replace_bom_components(conn, bom_id, bom.components)
             conn.commit()
@@ -243,10 +252,12 @@ class InventoryStore:
                     """,
                     (bom.parent_item_id, bom.product_model, bom.remark, bom_id),
                 )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "bom_records.parent_item_id" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateBomError("BOM已存在") from exc
-                raise
+                raise DuplicateBomError("BOM已存在") from exc
             if result.rowcount != 1:
                 return None
             self._replace_bom_components(conn, bom_id, bom.components)
@@ -277,6 +288,64 @@ class InventoryStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            if self.database.backend == "mysql":
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inventory_items (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        category VARCHAR(64) NOT NULL,
+                        name VARCHAR(255) NOT NULL,
+                        code VARCHAR(255) NOT NULL,
+                        specification VARCHAR(512) NOT NULL DEFAULT '',
+                        supplier_id BIGINT UNSIGNED NOT NULL,
+                        supplier_name VARCHAR(255) NOT NULL,
+                        unit VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_inventory_items_code (code)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS bom_records (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        parent_item_id BIGINT UNSIGNED NOT NULL,
+                        product_model VARCHAR(255) NOT NULL,
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        updated_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_bom_records_parent_model (parent_item_id, product_model),
+                        CONSTRAINT fk_bom_records_parent_item_id FOREIGN KEY (parent_item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS bom_components (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        bom_id BIGINT UNSIGNED NOT NULL,
+                        parent_item_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                        section VARCHAR(64) NOT NULL DEFAULT '',
+                        component_item_id BIGINT UNSIGNED NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        loss_rate VARCHAR(64) NOT NULL DEFAULT '0',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_bom_components_bom_id (bom_id),
+                        KEY idx_bom_components_parent_item_id (parent_item_id),
+                        KEY idx_bom_components_component_item_id (component_item_id),
+                        CONSTRAINT fk_bom_components_bom_id FOREIGN KEY (bom_id) REFERENCES bom_records (id) ON DELETE CASCADE,
+                        CONSTRAINT fk_bom_components_parent_item_id FOREIGN KEY (parent_item_id) REFERENCES inventory_items (id),
+                        CONSTRAINT fk_bom_components_component_item_id FOREIGN KEY (component_item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.commit()
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS inventory_items (
@@ -320,11 +389,17 @@ class InventoryStore:
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.database.backend == "mysql":
+            return mysql_connection(self.database)  # type: ignore[return-value]
+        if self.db_path is None:
+            raise ValueError("SQLite database path is required")
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _has_category_column(self, conn: sqlite3.Connection) -> bool:
+        if self.database.backend == "mysql":
+            return True
         return any(row["name"] == "category" for row in conn.execute("PRAGMA table_info(inventory_items)").fetchall())
 
     def _ensure_bom_component_columns(self, conn: sqlite3.Connection) -> None:

@@ -11,10 +11,12 @@
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
 
       <el-table :data="pageBoms" border stripe class="bom-table">
-        <el-table-column label="父项" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }">{{ itemLabel(row.parent_item) }}</template>
+        <el-table-column label="产品型号" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ itemCodeLabel(row.parent_item) }}</template>
         </el-table-column>
-        <el-table-column prop="product_model" label="产品型号" min-width="150" show-overflow-tooltip />
+        <el-table-column label="产品规格" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ itemSpecLabel(row.parent_item) }}</template>
+        </el-table-column>
         <el-table-column prop="component_count" label="一级子件数" width="110" align="right" show-overflow-tooltip />
         <el-table-column label="层级状态" width="110" align="center" show-overflow-tooltip>
           <template #default="{ row }">
@@ -47,7 +49,11 @@
         <div class="dialog-titlebar">
           <div>
             <h3>{{ dialogTitle }}</h3>
-            <p class="muted">{{ dialogSubtitle }}</p>
+            <div v-if="form.id" class="dialog-subtitle">
+              <span><strong>产品型号</strong>{{ itemCodeLabel(rootParent) }}</span>
+              <span><strong>产品规格</strong>{{ itemSpecLabel(rootParent) }}</span>
+            </div>
+            <p v-else class="muted">{{ dialogSubtitle }}</p>
           </div>
           <el-button v-if="form.id" :icon="Download" @click="downloadCurrent">下载Excel</el-button>
         </div>
@@ -56,14 +62,19 @@
       <el-form label-position="top" class="bom-form">
         <el-row :gutter="14">
           <el-col :span="8">
-            <el-form-item label="父项存货" required>
-              <el-select v-model="form.parent_item_id" :disabled="readonly" filterable placeholder="请选择父项存货" style="width:100%" @change="resetSections">
-                <el-option v-for="item in topParentOptions" :key="item.id" :label="itemLabel(item)" :value="item.id" />
+            <el-form-item label="产品型号" required>
+              <el-select v-model="form.parent_item_id" :disabled="readonly" filterable placeholder="请选择产品型号" style="width:100%" @change="onParentChange">
+                <el-option v-for="item in topParentOptions" :key="item.id" :label="itemCodeLabel(item)" :value="item.id">
+                  <div class="inventory-option">
+                    <span class="inventory-option-code"><span>{{ item.name }}</span>{{ item.code }}</span>
+                    <span class="inventory-option-spec">{{ optionalText(item.specification) }}</span>
+                  </div>
+                </el-option>
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="产品型号" required><el-input v-model.trim="form.product_model" :disabled="readonly" /></el-form-item>
+            <el-form-item label="产品规格"><el-input :model-value="itemSpecLabel(rootParent)" disabled /></el-form-item>
           </el-col>
           <el-col :span="4">
             <el-form-item label="展开数量">
@@ -87,12 +98,22 @@
               <el-button v-if="!readonly" size="small" :icon="Plus" :disabled="!sectionParentId(section)" @click="addComponent(section)">新增子件</el-button>
             </div>
             <el-table :data="sectionDraft[section]" border stripe>
-              <el-table-column label="子件存货" min-width="260" show-overflow-tooltip>
+              <el-table-column label="子件编码" min-width="260" show-overflow-tooltip>
                 <template #default="{ row }">
                   <el-select v-if="!readonly" v-model="row.component_item_id" filterable placeholder="请选择子件" style="width:100%">
-                    <el-option v-for="item in componentOptions(section)" :key="item.id" :label="itemLabel(item)" :value="item.id" />
+                    <el-option v-for="item in componentOptions(section)" :key="item.id" :label="itemCodeLabel(item)" :value="item.id">
+                      <div class="inventory-option">
+                        <span class="inventory-option-code"><span>{{ item.name }}</span>{{ item.code }}</span>
+                        <span class="inventory-option-spec">{{ optionalText(item.specification) }}</span>
+                      </div>
+                    </el-option>
                   </el-select>
-                  <span v-else>{{ itemLabel(inventoryById.get(row.component_item_id)) }}</span>
+                  <span v-else>{{ itemCodeLabel(inventoryById.get(row.component_item_id)) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="存货规格" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">
+                  {{ itemSpecLabel(inventoryById.get(row.component_item_id)) }}
                 </template>
               </el-table-column>
               <el-table-column label="单位用量" width="120" show-overflow-tooltip>
@@ -116,8 +137,11 @@
           </div>
           <el-table :data="expandedRows" border stripe>
             <el-table-column prop="level" label="层级" width="80" align="right" show-overflow-tooltip />
-            <el-table-column label="物料" min-width="240" show-overflow-tooltip>
-              <template #default="{ row }"><span :style="{ paddingLeft: `${(row.level - 1) * 14}px` }">{{ itemLabel(row.item) }}</span></template>
+            <el-table-column label="物料编码" min-width="240" show-overflow-tooltip>
+              <template #default="{ row }"><span :style="{ paddingLeft: `${(row.level - 1) * 14}px` }">{{ itemCodeLabel(row.item) }}</span></template>
+            </el-table-column>
+            <el-table-column label="物料规格" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ itemSpecLabel(row.item) }}</template>
             </el-table-column>
             <el-table-column prop="quantity" label="单位用量" width="120" align="right" show-overflow-tooltip />
             <el-table-column prop="loss_rate" label="损耗率%" width="120" align="right" show-overflow-tooltip />
@@ -202,7 +226,7 @@ const pageBoms = computed(() => filteredBoms.value.slice((page.value - 1) * page
 const dialogTitle = computed(() => (dialogMode.value === 'create' ? '新增BOM' : dialogMode.value === 'edit' ? '编辑BOM' : '查看BOM'));
 const dialogSubtitle = computed(() => {
   if (!form.id) return '在一个弹窗内完成产品BOM层级维护';
-  return `${itemLabel(rootParent.value)} / ${form.product_model}`;
+  return itemLabel(rootParent.value);
 });
 
 function optionalText(value: string): string {
@@ -215,6 +239,16 @@ function itemLabel(item: BomItemSummary | InventoryItem | null | undefined): str
   if (!item) return '-';
   const spec = item.specification ? ` / ${item.specification}` : '';
   return `${item.name} · ${item.code}${spec}`;
+}
+
+function itemCodeLabel(item: BomItemSummary | InventoryItem | null | undefined): string {
+  if (!item) return '-';
+  return `${item.name} · ${item.code}`;
+}
+
+function itemSpecLabel(item: BomItemSummary | InventoryItem | null | undefined): string {
+  if (!item) return '-';
+  return optionalText(item.specification);
 }
 
 function bomStatus(bom: BomRecord): { label: string; type: 'success' | 'warning' } {
@@ -231,6 +265,11 @@ function clearSectionDraft(): void {
 function resetSections(): void {
   clearSectionDraft();
   expandedRows.value = [];
+}
+
+function onParentChange(): void {
+  form.product_model = rootParent.value?.code || '';
+  resetSections();
 }
 
 function sectionParentId(section: SectionName): number {
@@ -297,7 +336,8 @@ async function load(): Promise<void> {
 
 function openCreate(): void {
   clearSectionDraft();
-  Object.assign(form, { id: 0, parent_item_id: topParentOptions.value[0]?.id || 0, product_model: '', remark: '' });
+  const parent = topParentOptions.value[0];
+  Object.assign(form, { id: 0, parent_item_id: parent?.id || 0, product_model: parent?.code || '', remark: '' });
   expandedRows.value = [];
   expandQuantity.value = '1';
   activeTab.value = 'detail';
@@ -343,13 +383,15 @@ async function openDetail(row: BomRecord, mode: DialogMode): Promise<void> {
 async function saveBom(): Promise<void> {
   saving.value = true;
   try {
+    error.value = '';
     const payload = payloadFromDialog();
-    const response = form.id ? await productionApi.updateBom(form.id, payload) : await productionApi.createBom(payload);
+    if (form.id) await productionApi.updateBom(form.id, payload);
+    else await productionApi.createBom(payload);
+    dialogOpen.value = false;
     ElMessage.success('BOM已保存。');
     await load();
-    await openDetail(response.bom, 'edit');
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : 'BOM保存失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : 'BOM保存失败', '保存失败', { type: 'error' });
   } finally {
     saving.value = false;
   }
@@ -427,6 +469,28 @@ onMounted(load);
   margin: 0 0 4px;
 }
 
+.dialog-subtitle {
+  align-items: center;
+  color: #6b7280;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 14px;
+}
+
+.dialog-subtitle span {
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-subtitle strong {
+  color: #374151;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
 .bom-form {
   margin-bottom: 8px;
 }
@@ -453,5 +517,36 @@ onMounted(load);
 .preview-toolbar {
   justify-content: flex-end;
   margin-bottom: 10px;
+}
+
+.inventory-option {
+  align-items: center;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(260px, 1.1fr);
+  line-height: 1.35;
+  width: 100%;
+}
+
+.inventory-option-code,
+.inventory-option-spec {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inventory-option-code {
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.inventory-option-code span {
+  color: #2563a8;
+  margin-right: 8px;
+}
+
+.inventory-option-spec {
+  color: #6b7280;
+  font-size: 13px;
 }
 </style>

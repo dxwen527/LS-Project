@@ -1,14 +1,17 @@
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
+from ...core.database import DatabaseConfig
 from ...core.paths import SUPPLIERS_DB_PATH
 from .models import Supplier
 from .storage import SupplierStore
 
 
-def create_reconciliation_router(suppliers_db_path: Path = SUPPLIERS_DB_PATH) -> APIRouter:
+def create_reconciliation_router(suppliers_db_path: Path | DatabaseConfig = SUPPLIERS_DB_PATH) -> APIRouter:
     supplier_store = SupplierStore(suppliers_db_path)
     router = APIRouter(prefix="/reconciliation", tags=["reconciliation"])
 

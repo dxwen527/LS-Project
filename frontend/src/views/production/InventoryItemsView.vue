@@ -48,7 +48,7 @@
           <el-col :span="12"><el-form-item label="存货规格"><el-input v-model.trim="form.specification" /></el-form-item></el-col>
           <el-col :span="12">
             <el-form-item label="供应商" required>
-              <el-select v-model="form.supplier_id" filterable placeholder="请选择供应商" style="width:100%">
+              <el-select v-model="form.supplier_id" :disabled="isSupplierLocked" filterable placeholder="请选择供应商" style="width:100%">
                 <el-option v-for="supplier in suppliers" :key="supplier.id" :label="supplier.company_name" :value="supplier.id" />
               </el-select>
             </el-form-item>
@@ -86,6 +86,11 @@ import { canAccess } from '../../composables/usePermissions';
 
 const props = defineProps<{ user: AccountUser }>();
 
+const SELF_MADE_SUPPLIER_ID = 12;
+const XIN_HAO_RAN_SUPPLIER_ID = 8;
+const selfMadeInventoryNames = new Set(['ZC', 'LCM', 'FOG', 'COG', 'POG']);
+const xinHaoRanInventoryNames = new Set(['上POL', '下POL']);
+
 const items = ref<InventoryItem[]>([]);
 const inventoryNames = ref<string[]>([]);
 const units = ref<string[]>([]);
@@ -109,6 +114,12 @@ const form = reactive<InventoryItemPayload & { id: number }>({
 
 const canSave = computed(() => canAccess(props.user, 'action_inventory_save'));
 const canDelete = computed(() => canAccess(props.user, 'action_inventory_delete'));
+const lockedSupplierId = computed(() => {
+  if (selfMadeInventoryNames.has(form.name)) return SELF_MADE_SUPPLIER_ID;
+  if (xinHaoRanInventoryNames.has(form.name)) return XIN_HAO_RAN_SUPPLIER_ID;
+  return 0;
+});
+const isSupplierLocked = computed(() => lockedSupplierId.value > 0);
 const filtered = computed(() => {
   const keyword = query.value.toLowerCase();
   if (!keyword) return items.value;
@@ -119,6 +130,7 @@ const filtered = computed(() => {
 const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 
 watch(query, () => { page.value = 1; });
+watch(() => form.name, applySupplierRule);
 
 function optionalText(value: string): string {
   return value || '-';
@@ -135,6 +147,11 @@ function resetForm(): void {
     quantity: '0',
     remark: ''
   });
+  applySupplierRule();
+}
+
+function applySupplierRule(): void {
+  if (lockedSupplierId.value) form.supplier_id = lockedSupplierId.value;
 }
 
 function payloadFromForm(): InventoryItemPayload {
@@ -184,19 +201,21 @@ function openEdit(item: InventoryItem): void {
     quantity: item.quantity,
     remark: item.remark
   });
+  applySupplierRule();
   editing.value = true;
 }
 
 async function save(): Promise<void> {
   saving.value = true;
   try {
+    error.value = '';
     if (form.id) await productionApi.updateInventory(form.id, payloadFromForm());
     else await productionApi.createInventory(payloadFromForm());
     editing.value = false;
     ElMessage.success('存货已保存。');
     await load();
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '存货保存失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '存货保存失败', '保存失败', { type: 'error' });
   } finally {
     saving.value = false;
   }

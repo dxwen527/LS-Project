@@ -7,7 +7,7 @@
 - 后端：Python 3 + FastAPI + Uvicorn
 - 前端：Vue 3 + Vite + TypeScript
 - 文档生成：python-docx
-- 数据存储：SQLite，默认路径 `app_data/orders.sqlite3`
+- 数据存储：MySQL 9.7，默认库名 `LS_Project`
 
 ## 已完成模块
 
@@ -48,13 +48,24 @@ python3 -m venv .venv
 
 新数据库首次启动前需要设置初始管理员密码，用于创建 `admin` 账号。数据库里已经存在 `admin` 后，后续启动会直接使用数据库中的账号密码，不再要求设置 `INITIAL_ADMIN_PASSWORD`。正式 HTTPS 站点请把 `SESSION_COOKIE_SECURE` 改为 `true`。
 
+生产环境默认使用 MySQL，需要在 `.env` 中配置已经迁移好的数据库：
+
+```env
+DATABASE_BACKEND=mysql
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_USER=ls_user
+MYSQL_PASSWORD=change-me
+MYSQL_DATABASE=LS_Project
+```
+
 生产环境使用 Docker 启动：
 
 ```bash
 docker compose up -d --build
 ```
 
-服务默认运行在 `http://服务器地址:8000`。订单数据库和生成的 Word 会持久化在宿主机的 `app_data/` 目录。
+服务默认运行在 `http://服务器地址:8000`。生成的 Word 和附件会持久化在宿主机的 `app_data/` 目录，业务数据写入 MySQL。
 
 首次启动后使用账号 `admin` 和首次设置的 `INITIAL_ADMIN_PASSWORD` 值登录。账号管理中可创建其他用户、角色并分配菜单与操作权限。
 
@@ -146,7 +157,7 @@ npm run build
 
 - `app_data/generated/`：生成的 Word 文件
 - `app_data/attachments/`：BOM 和加工单附件
-- `app_data/orders.sqlite3`：历史加工单数据库
-- `app_data/suppliers.sqlite3`：供应商数据库
+
+业务数据存储在 MySQL 的 `LS_Project` 库中；本地单元测试仍会用临时 SQLite 文件隔离测试数据。
 
 这些文件属于本地运行数据，可以按需备份或清理。

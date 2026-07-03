@@ -7,7 +7,8 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from .core.paths import ACCOUNTS_DB_PATH, FRONTEND_DIST, INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
+from .core.database import DatabaseConfig, database_config_from_env
+from .core.paths import ACCOUNTS_DB_PATH, DB_PATH, FRONTEND_DIST, INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
 from .features.accounts.router import create_account_router
 from .features.accounts.storage import AccountStore
 from .features.contracts.router import create_contract_router, generated_file_path
@@ -34,20 +35,26 @@ def create_app(
         allow_headers=["*"],
     )
 
-    account_store = AccountStore(accounts_db_path or ACCOUNTS_DB_PATH, initial_admin_password or os.getenv("INITIAL_ADMIN_PASSWORD", ""))
+    runtime_database = database_config_from_env(DB_PATH)
+    account_database = _store_config(runtime_database, ACCOUNTS_DB_PATH, accounts_db_path)
+    supplier_database = _store_config(runtime_database, SUPPLIERS_DB_PATH, suppliers_db_path)
+    inventory_database = _store_config(runtime_database, INVENTORY_DB_PATH, inventory_db_path)
+    contract_database = runtime_database if runtime_database.backend == "mysql" and contract_store is None else DB_PATH
+
+    account_store = AccountStore(account_database, initial_admin_password or os.getenv("INITIAL_ADMIN_PASSWORD", ""))
     account_router, require_permission, require_any_permission = create_account_router(account_store)
     app.include_router(account_router, prefix="/api")
-    app.include_router(create_contract_router(contract_store, require_permission), prefix="/api")
+    app.include_router(create_contract_router(contract_store or OrderStore(contract_database), require_permission), prefix="/api")
     app.include_router(
         create_production_router(
-            inventory_db_path or INVENTORY_DB_PATH,
-            suppliers_db_path or SUPPLIERS_DB_PATH,
+            inventory_database,
+            supplier_database,
             require_permission,
         ),
         prefix="/api",
     )
     app.include_router(
-        create_reconciliation_router(suppliers_db_path or SUPPLIERS_DB_PATH),
+        create_reconciliation_router(supplier_database),
         prefix="/api",
         dependencies=[Depends(require_permission("nav_reconciliation"))],
     )
@@ -73,3 +80,11 @@ def create_app(
         return FileResponse(asset_path, media_type=content_type, headers={"Cache-Control": "no-store"})
 
     return app
+
+
+def _store_config(runtime_database: DatabaseConfig, default_path: Path, override_path: Path | None) -> Path | DatabaseConfig:
+    if override_path is not None:
+        return override_path
+    if runtime_database.backend == "mysql":
+        return runtime_database
+    return default_path

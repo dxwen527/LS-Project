@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
+from ...core.database import DatabaseConfig
 from ...core.paths import INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
 from ...shared.files import safe_filename
 from ..reconciliation.storage import SupplierStore
@@ -15,8 +16,8 @@ from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventorySt
 
 
 def create_production_router(
-    inventory_db_path: Path = INVENTORY_DB_PATH,
-    suppliers_db_path: Path = SUPPLIERS_DB_PATH,
+    inventory_db_path: Path | DatabaseConfig = INVENTORY_DB_PATH,
+    suppliers_db_path: Path | DatabaseConfig = SUPPLIERS_DB_PATH,
     require_permission: Callable[[str], Any] | None = None,
 ) -> APIRouter:
     inventory_store = InventoryStore(inventory_db_path)
@@ -196,8 +197,8 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
     )
 
     detail.append(["BOM明细"])
-    detail.append(["父项", _item_label(bom.get("parent_item")), "产品型号", bom.get("product_model", ""), "备注", bom.get("remark", "")])
-    detail.append(["分区", "父项编码", "父项类别", "子件编码", "子件类别", "规格", "单位用量", "损耗率%", "单位", "备注"])
+    detail.append(["产品型号", _item_code_label(bom.get("parent_item")), "产品规格", _item_spec_label(bom.get("parent_item")), "备注", bom.get("remark", "")])
+    detail.append(["父项编码", "父项类别", "子件编码", "子件规格", "子件类别", "单位用量", "损耗率%", "单位", "备注"])
     section_ranges: list[tuple[int, int, str]] = []
     for section in bom.get("sections", []):
         start_row = detail.max_row + 1
@@ -208,12 +209,11 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
             child = component.get("component_item") or {}
             detail.append(
                 [
-                    f"{level} {section_name}" if section_name else "",
                     parent.get("code", ""),
                     parent.get("name", ""),
                     f"{'    ' * (level - 1)}{child.get('code', '')}",
-                    child.get("name", ""),
                     child.get("specification", ""),
+                    child.get("name", ""),
                     _number_or_text(component.get("quantity", "")),
                     _number_or_text(component.get("loss_rate", "")),
                     child.get("unit", ""),
@@ -225,8 +225,8 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
             section_ranges.append((start_row, end_row, section_name))
 
     demand.append(["展开需求"])
-    demand.append(["BOM", _item_label(bom.get("parent_item")), "产品型号", bom.get("product_model", ""), "展开数量", _number_or_text(quantity)])
-    demand.append(["层级", "物料编码", "物料类别", "规格", "单位用量", "损耗率%", "毛需求", "单位", "备注"])
+    demand.append(["产品型号", _item_code_label(bom.get("parent_item")), "产品规格", _item_spec_label(bom.get("parent_item")), "展开数量", _number_or_text(quantity)])
+    demand.append(["层级", "物料编码", "物料规格", "物料类别", "单位用量", "损耗率%", "毛需求", "单位", "备注"])
     for row in expanded:
         item = row.get("item") or {}
         level = int(row.get("level") or 1)
@@ -234,8 +234,8 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
             [
                 level,
                 f"{'    ' * (level - 1)}{item.get('code', '')}",
-                item.get("name", ""),
                 item.get("specification", ""),
+                item.get("name", ""),
                 _number_or_text(row.get("quantity", "")),
                 _number_or_text(row.get("loss_rate", "")),
                 _number_or_text(row.get("gross_quantity", "")),
@@ -272,7 +272,7 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
             for col_idx in range(1, detail.max_column + 1):
                 detail.cell(row=row_idx, column=col_idx).fill = fill
         if end_row > start_row:
-            for col_idx in (1, 2, 3):
+            for col_idx in (1, 2):
                 detail.merge_cells(start_row=start_row, start_column=col_idx, end_row=end_row, end_column=col_idx)
                 detail.cell(row=start_row, column=col_idx).alignment = Alignment(horizontal="center", vertical="center")
 
@@ -293,6 +293,18 @@ def _item_label(item: dict[str, Any] | None) -> str:
         return ""
     spec = f" / {item.get('specification', '')}" if item.get("specification") else ""
     return f"{item.get('name', '')} · {item.get('code', '')}{spec}"
+
+
+def _item_code_label(item: dict[str, Any] | None) -> str:
+    if not item:
+        return ""
+    return f"{item.get('name', '')} · {item.get('code', '')}"
+
+
+def _item_spec_label(item: dict[str, Any] | None) -> str:
+    if not item:
+        return ""
+    return str(item.get("specification") or "")
 
 
 def _number_or_text(value: Any) -> Any:

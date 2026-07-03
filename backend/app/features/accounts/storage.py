@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
+
 
 PERMISSION_CATALOG = [
     {"codename": "nav_contract_new", "name": "新建加工单", "kind": "menu", "group": "合同管理"},
@@ -36,12 +38,18 @@ ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]
 
 
 class AccountStore:
-    def __init__(self, db_path: str | Path, initial_admin_password: str = ""):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: str | Path | DatabaseConfig, initial_admin_password: str = ""):
+        self.database = normalize_database_config(db_path)
+        self.db_path = self.database.sqlite_path
+        if self.database.backend == "sqlite" and self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db(initial_admin_password)
 
     def _connect(self) -> sqlite3.Connection:
+        if self.database.backend == "mysql":
+            return mysql_connection(self.database)  # type: ignore[return-value]
+        if self.db_path is None:
+            raise ValueError("SQLite database path is required")
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
@@ -49,38 +57,95 @@ class AccountStore:
 
     def _init_db(self, initial_admin_password: str) -> None:
         with self._connect() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS roles (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL UNIQUE,
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    username TEXT NOT NULL UNIQUE,
-                    password_hash TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    phone TEXT NOT NULL DEFAULT '',
-                    email TEXT NOT NULL DEFAULT '',
-                    role_id INTEGER NOT NULL REFERENCES roles(id),
-                    is_active INTEGER NOT NULL DEFAULT 1,
-                    is_superuser INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS role_permissions (
-                    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-                    codename TEXT NOT NULL,
-                    PRIMARY KEY (role_id, codename)
-                );
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    expires_at TEXT NOT NULL
-                );
-                """
-            )
+            if self.database.backend == "mysql":
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS roles (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        name VARCHAR(255) NOT NULL,
+                        is_active TINYINT(1) NOT NULL DEFAULT 1,
+                        created_at VARCHAR(64) NOT NULL,
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_roles_name (name)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        username VARCHAR(255) NOT NULL,
+                        password_hash VARCHAR(255) NOT NULL,
+                        name VARCHAR(255) NOT NULL,
+                        phone VARCHAR(64) NOT NULL DEFAULT '',
+                        email VARCHAR(255) NOT NULL DEFAULT '',
+                        role_id BIGINT UNSIGNED NOT NULL,
+                        is_active TINYINT(1) NOT NULL DEFAULT 1,
+                        is_superuser TINYINT(1) NOT NULL DEFAULT 0,
+                        created_at VARCHAR(64) NOT NULL,
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_users_username (username),
+                        KEY idx_users_role_id (role_id),
+                        CONSTRAINT fk_users_role_id FOREIGN KEY (role_id) REFERENCES roles (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS role_permissions (
+                        role_id BIGINT UNSIGNED NOT NULL,
+                        codename VARCHAR(255) NOT NULL,
+                        PRIMARY KEY (role_id, codename),
+                        CONSTRAINT fk_role_permissions_role_id
+                            FOREIGN KEY (role_id) REFERENCES roles (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        token_hash VARCHAR(64) NOT NULL,
+                        user_id BIGINT UNSIGNED NOT NULL,
+                        expires_at VARCHAR(64) NOT NULL,
+                        PRIMARY KEY (token_hash),
+                        KEY idx_sessions_user_id (user_id),
+                        CONSTRAINT fk_sessions_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+            else:
+                connection.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS roles (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL UNIQUE,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS users (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT NOT NULL UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        phone TEXT NOT NULL DEFAULT '',
+                        email TEXT NOT NULL DEFAULT '',
+                        role_id INTEGER NOT NULL REFERENCES roles(id),
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        is_superuser INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS role_permissions (
+                        role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+                        codename TEXT NOT NULL,
+                        PRIMARY KEY (role_id, codename)
+                    );
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        token_hash TEXT PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        expires_at TEXT NOT NULL
+                    );
+                    """
+                )
             role = connection.execute("SELECT id FROM roles WHERE name = '管理员'").fetchone()
             if role is None:
                 now = _now()
@@ -164,7 +229,9 @@ class AccountStore:
                         int(payload.get("is_active", True)), _now(),
                     ),
                 )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 raise ValueError("用户名已存在") from exc
         return self.get_user(int(cursor.lastrowid))  # type: ignore[return-value]
 
@@ -183,7 +250,9 @@ class AccountStore:
         with self._connect() as connection:
             try:
                 connection.execute(f"UPDATE users SET {columns} WHERE id = ?", [*values, user_id])
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 raise ValueError("用户名已存在") from exc
         return self.get_user(user_id)
 
@@ -211,7 +280,9 @@ class AccountStore:
         try:
             with self._connect() as connection:
                 cursor = connection.execute("INSERT INTO roles (name, is_active, created_at) VALUES (?, ?, ?)", (name, int(is_active), _now()))
-        except sqlite3.IntegrityError as exc:
+        except Exception as exc:
+            if not is_integrity_error(exc):
+                raise
             raise ValueError("角色名称已存在") from exc
         return self.get_role(int(cursor.lastrowid))  # type: ignore[return-value]
 
@@ -230,7 +301,9 @@ class AccountStore:
             try:
                 with self._connect() as connection:
                     connection.execute(f"UPDATE roles SET {columns} WHERE id = ?", [*values, role_id])
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 raise ValueError("角色名称已存在") from exc
         return self.get_role(role_id)
 

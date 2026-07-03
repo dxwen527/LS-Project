@@ -4,13 +4,16 @@ import json
 import sqlite3
 from pathlib import Path
 
+from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
 from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderHeader, OrderRecord
 
 
 class OrderStore:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: str | Path | DatabaseConfig):
+        self.database = normalize_database_config(db_path)
+        self.db_path = self.database.sqlite_path
+        if self.database.backend == "sqlite" and self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def save_order(self, record: OrderRecord) -> OrderRecord:
@@ -157,6 +160,40 @@ class OrderStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            if self.database.backend == "mysql":
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS orders (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        order_number VARCHAR(255) NOT NULL,
+                        total_amount VARCHAR(64) NOT NULL,
+                        source_pdf VARCHAR(512) NOT NULL,
+                        header_json LONGTEXT NOT NULL,
+                        generated_files_json LONGTEXT NOT NULL,
+                        draft_json LONGTEXT NULL,
+                        PRIMARY KEY (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS order_attachments (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        order_id BIGINT UNSIGNED NOT NULL,
+                        kind VARCHAR(64) NOT NULL,
+                        filename VARCHAR(512) NOT NULL,
+                        stored_filename VARCHAR(512) NOT NULL,
+                        PRIMARY KEY (id),
+                        KEY idx_order_attachments_order_id (order_id),
+                        CONSTRAINT fk_order_attachments_order_id
+                            FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.commit()
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS orders (
@@ -189,6 +226,10 @@ class OrderStore:
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.database.backend == "mysql":
+            return mysql_connection(self.database)  # type: ignore[return-value]
+        if self.db_path is None:
+            raise ValueError("SQLite database path is required")
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
