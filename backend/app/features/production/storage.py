@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class InventoryStore:
 
     def create_item(self, item: InventoryItem) -> InventoryItem:
         item.validate_required()
+        opening_quantity = item.quantity
         with self._connect() as conn:
             try:
                 if self._has_category_column(conn):
@@ -68,7 +70,7 @@ class InventoryStore:
                             item.supplier_id,
                             item.supplier_name,
                             item.unit,
-                            item.quantity,
+                            "0",
                             item.remark,
                         ),
                     )
@@ -86,7 +88,7 @@ class InventoryStore:
                             item.supplier_id,
                             item.supplier_name,
                             item.unit,
-                            item.quantity,
+                            "0",
                             item.remark,
                         ),
                     )
@@ -96,6 +98,22 @@ class InventoryStore:
                 if "inventory_items.code" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateInventoryCodeError("存货编码已存在") from exc
                 raise DuplicateInventoryCodeError("存货编码已存在") from exc
+            item_id = int(cursor.lastrowid)
+            if Decimal(opening_quantity) > 0:
+                self._insert_inventory_movement(
+                    conn,
+                    InventoryMovement(
+                        movement_type="入库",
+                        item_id=item_id,
+                        quantity=opening_quantity,
+                        business_date=self._today(conn),
+                        operator="系统",
+                        remark="新建存货期初数量",
+                        business_type="期初入库",
+                        source_type="inventory_item",
+                        source_id=item_id,
+                    ),
+                )
             conn.commit()
             row = conn.execute(
                 """
@@ -103,13 +121,18 @@ class InventoryStore:
                 FROM inventory_items
                 WHERE id = ?
                 """,
-                (int(cursor.lastrowid),),
+                (item_id,),
             ).fetchone()
         return self._row_to_item(row)
 
     def update_item(self, item_id: int, item: InventoryItem) -> InventoryItem | None:
         item.validate_required()
         with self._connect() as conn:
+            current = self._get_item_row(conn, item_id)
+            if current is None:
+                return None
+            if item.quantity != str(current["quantity"]):
+                raise ValueError("存货数量不能直接修改，请使用出入库或盘点功能")
             try:
                 if self._has_category_column(conn):
                     result = conn.execute(
@@ -122,7 +145,6 @@ class InventoryStore:
                             supplier_id = ?,
                             supplier_name = ?,
                             unit = ?,
-                            quantity = ?,
                             remark = ?
                         WHERE id = ?
                         """,
@@ -134,7 +156,6 @@ class InventoryStore:
                             item.supplier_id,
                             item.supplier_name,
                             item.unit,
-                            item.quantity,
                             item.remark,
                             item_id,
                         ),
@@ -149,7 +170,6 @@ class InventoryStore:
                             supplier_id = ?,
                             supplier_name = ?,
                             unit = ?,
-                            quantity = ?,
                             remark = ?
                         WHERE id = ?
                         """,
@@ -160,7 +180,6 @@ class InventoryStore:
                             item.supplier_id,
                             item.supplier_name,
                             item.unit,
-                            item.quantity,
                             item.remark,
                             item_id,
                         ),
@@ -372,6 +391,7 @@ class InventoryStore:
             rows = conn.execute(
                 """
                 SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                       business_type, source_type, source_id,
                        item_specification, item_unit, quantity, change_quantity,
                        before_quantity, after_quantity, business_date, operator, remark, created_at
                 FROM inventory_movements
@@ -383,41 +403,54 @@ class InventoryStore:
     def create_inventory_movement(self, movement: InventoryMovement) -> InventoryMovement:
         movement.validate_required()
         with self._connect() as conn:
-            item = self._get_item_row(conn, movement.item_id)
-            if item is None:
-                raise ValueError("存货不存在")
-            change_quantity, before_quantity, after_quantity = movement.apply_to(str(item["quantity"]))
-            conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (after_quantity, movement.item_id))
-            cursor = conn.execute(
-                """
-                INSERT INTO inventory_movements (
-                    movement_no, movement_type, item_id, item_name, item_code, item_specification,
-                    item_unit, quantity, change_quantity, before_quantity, after_quantity,
-                    business_date, operator, remark, created_at
-                ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
-                """,
-                (
-                    movement.movement_type,
-                    movement.item_id,
-                    item["name"],
-                    item["code"],
-                    item["specification"],
-                    item["unit"],
-                    movement.quantity,
-                    change_quantity,
-                    before_quantity,
-                    after_quantity,
-                    movement.business_date,
-                    movement.operator,
-                    movement.remark,
-                ),
-            )
-            movement_id = int(cursor.lastrowid)
-            movement_no = f"IM{movement_id:08d}"
-            conn.execute("UPDATE inventory_movements SET movement_no = ? WHERE id = ?", (movement_no, movement_id))
+            movement_id = self._insert_inventory_movement(conn, movement)
             conn.commit()
             row = self._get_inventory_movement_row(conn, movement_id)
             return self._row_to_inventory_movement(row)
+
+    def _insert_inventory_movement(self, conn: sqlite3.Connection, movement: InventoryMovement) -> int:
+        movement.validate_required()
+        item = self._get_item_row(conn, movement.item_id)
+        if item is None:
+            raise ValueError("存货不存在")
+        change_quantity, before_quantity, after_quantity = movement.apply_to(str(item["quantity"]))
+        conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (after_quantity, movement.item_id))
+        created_at_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+        cursor = conn.execute(
+            f"""
+            INSERT INTO inventory_movements (
+                movement_no, movement_type, business_type, source_type, source_id,
+                item_id, item_name, item_code, item_specification, item_unit,
+                quantity, change_quantity, before_quantity, after_quantity,
+                business_date, operator, remark, created_at
+            ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {created_at_sql})
+            """,
+            (
+                movement.movement_type,
+                movement.business_type,
+                movement.source_type,
+                movement.source_id,
+                movement.item_id,
+                item["name"],
+                item["code"],
+                item["specification"],
+                item["unit"],
+                movement.quantity,
+                change_quantity,
+                before_quantity,
+                after_quantity,
+                movement.business_date,
+                movement.operator,
+                movement.remark,
+            ),
+        )
+        movement_id = int(cursor.lastrowid)
+        conn.execute("UPDATE inventory_movements SET movement_no = ? WHERE id = ?", (f"IM{movement_id:08d}", movement_id))
+        return movement_id
+
+    @staticmethod
+    def _today(conn: sqlite3.Connection) -> str:
+        return date.today().isoformat()
 
     def delete_inventory_movement(self, movement_id: int) -> bool:
         with self._connect() as conn:
@@ -555,6 +588,9 @@ class InventoryStore:
                         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
                         movement_no VARCHAR(64) NOT NULL DEFAULT '',
                         movement_type VARCHAR(64) NOT NULL,
+                        business_type VARCHAR(64) NOT NULL DEFAULT '普通收发',
+                        source_type VARCHAR(64) NOT NULL DEFAULT '',
+                        source_id BIGINT UNSIGNED NULL,
                         item_id BIGINT UNSIGNED NOT NULL,
                         item_name VARCHAR(255) NOT NULL,
                         item_code VARCHAR(255) NOT NULL,
@@ -576,6 +612,7 @@ class InventoryStore:
                     """
                 )
                 self._ensure_mysql_sample_columns(conn)
+                self._ensure_mysql_inventory_movement_columns(conn)
                 conn.commit()
                 return
             conn.execute(
@@ -615,8 +652,30 @@ class InventoryStore:
                     loss_rate TEXT NOT NULL DEFAULT '0',
                     remark TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS inventory_movements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    movement_no TEXT NOT NULL DEFAULT '',
+                    movement_type TEXT NOT NULL,
+                    business_type TEXT NOT NULL DEFAULT '普通收发',
+                    source_type TEXT NOT NULL DEFAULT '',
+                    source_id INTEGER,
+                    item_id INTEGER NOT NULL REFERENCES inventory_items(id),
+                    item_name TEXT NOT NULL,
+                    item_code TEXT NOT NULL,
+                    item_specification TEXT NOT NULL DEFAULT '',
+                    item_unit TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    change_quantity TEXT NOT NULL,
+                    before_quantity TEXT NOT NULL,
+                    after_quantity TEXT NOT NULL,
+                    business_date TEXT NOT NULL,
+                    operator TEXT NOT NULL DEFAULT '',
+                    remark TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
                 """
             )
+            self._ensure_sqlite_inventory_movement_columns(conn)
             self._ensure_bom_component_columns(conn)
             conn.commit()
 
@@ -664,6 +723,34 @@ class InventoryStore:
         if int(row["count"] if row else 0) == 0:
             conn.execute("ALTER TABLE sample_records ADD COLUMN sample_status VARCHAR(64) NOT NULL DEFAULT '跟进中' AFTER customer_required_date")
 
+    def _ensure_mysql_inventory_movement_columns(self, conn: sqlite3.Connection) -> None:
+        database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+        database_name = database_row["database_name"] if database_row else ""
+        for column, definition in (
+            ("business_type", "VARCHAR(64) NOT NULL DEFAULT '普通收发'"),
+            ("source_type", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("source_id", "BIGINT UNSIGNED NULL"),
+        ):
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count FROM information_schema.columns
+                WHERE table_schema = ? AND table_name = 'inventory_movements' AND column_name = ?
+                """,
+                (database_name, column),
+            ).fetchone()
+            if int(row["count"] if row else 0) == 0:
+                conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+
+    def _ensure_sqlite_inventory_movement_columns(self, conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_movements)").fetchall()}
+        for column, definition in (
+            ("business_type", "TEXT NOT NULL DEFAULT '普通收发'"),
+            ("source_type", "TEXT NOT NULL DEFAULT ''"),
+            ("source_id", "INTEGER"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+
     def _get_item_row(self, conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
         return conn.execute(
             """
@@ -700,6 +787,7 @@ class InventoryStore:
         return conn.execute(
             """
             SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                   business_type, source_type, source_id,
                    item_specification, item_unit, quantity, change_quantity,
                    before_quantity, after_quantity, business_date, operator, remark, created_at
             FROM inventory_movements
@@ -875,6 +963,9 @@ class InventoryStore:
             id=row["id"],
             movement_no=row["movement_no"],
             movement_type=row["movement_type"],
+            business_type=row["business_type"],
+            source_type=row["source_type"],
+            source_id=row["source_id"],
             item_id=row["item_id"],
             item_name=row["item_name"],
             item_code=row["item_code"],

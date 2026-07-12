@@ -867,7 +867,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
                     "specification": "6.88",
                     "supplier_id": supplier["id"],
                     "unit": "卷",
-                    "quantity": "1200.5",
+                    "quantity": "0",
                     "remark": "更新规格",
                 },
             )
@@ -875,7 +875,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertNotIn("category", updated.json()["item"])
             self.assertEqual(updated.json()["item"]["name"], "LCD")
             self.assertEqual(updated.json()["item"]["unit"], "卷")
-            self.assertEqual(updated.json()["item"]["quantity"], "1200.5")
+            self.assertEqual(updated.json()["item"]["quantity"], "0")
 
             deleted = client.delete(f"/api/production/inventory-items/{item['id']}")
             self.assertEqual(deleted.status_code, 200)
@@ -955,6 +955,58 @@ class FastApiAppFactoryTest(unittest.TestCase):
             )
             self.assertEqual(invalid_unit.status_code, 422)
             self.assertEqual(invalid_unit.json()["detail"], "单位不在允许范围内")
+
+    def test_inventory_initial_quantity_creates_traceable_movement_and_cannot_be_edited(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "期初库存供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+            payload = {
+                "name": "LCD",
+                "code": "LCD-OPENING-001",
+                "specification": "4.3寸",
+                "supplier_id": supplier["id"],
+                "unit": "PCS",
+                "quantity": "12",
+                "remark": "期初库存",
+            }
+
+            created = client.post("/api/production/inventory-items", json=payload)
+
+            self.assertEqual(created.status_code, 200)
+            self.assertEqual(created.json()["item"]["quantity"], "12")
+            movement = client.get("/api/production/inventory-movements").json()["items"][0]
+            self.assertEqual(movement["movement_type"], "入库")
+            self.assertEqual(movement["business_type"], "期初入库")
+            self.assertEqual(movement["before_quantity"], "0")
+            self.assertEqual(movement["after_quantity"], "12")
+
+            changed = client.patch(
+                f"/api/production/inventory-items/{created.json()['item']['id']}",
+                json={**payload, "quantity": "99"},
+            )
+
+            self.assertEqual(changed.status_code, 422)
+            self.assertEqual(changed.json()["detail"], "存货数量不能直接修改，请使用出入库或盘点功能")
 
     def test_bom_management_crud_validates_levels_expands_and_downloads_workbook(self):
         with TemporaryDirectory() as tmpdir:

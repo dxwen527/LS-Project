@@ -80,6 +80,9 @@ class InventoryMovement:
     business_date: str
     operator: str = ""
     remark: str = ""
+    business_type: str = "普通收发"
+    source_type: str = ""
+    source_id: int | None = None
     id: int | None = None
     movement_no: str = ""
     item_name: str = ""
@@ -112,6 +115,9 @@ class InventoryMovement:
             business_date=str(data.get("business_date", "")).strip(),
             operator=str(data.get("operator", "")).strip(),
             remark=str(data.get("remark", "")).strip(),
+            business_type=str(data.get("business_type", "普通收发") or "普通收发").strip(),
+            source_type=str(data.get("source_type", "")).strip(),
+            source_id=_int_value(data.get("source_id")) or None,
             created_at=str(data.get("created_at", "")).strip(),
         )
 
