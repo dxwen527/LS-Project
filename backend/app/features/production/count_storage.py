@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import sqlite3
+import json
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
+from .count_models import InventoryCountDraft, InventoryCountRecord
 
 
 MYSQL_COUNT_SCHEMA = (
@@ -17,6 +22,7 @@ MYSQL_COUNT_SCHEMA = (
         version BIGINT UNSIGNED NOT NULL DEFAULT 1,
         categories_json TEXT NOT NULL,
         supplier_ids_json TEXT NOT NULL,
+        stock_status VARCHAR(16) NOT NULL DEFAULT 'all',
         remark VARCHAR(1024) NOT NULL DEFAULT '',
         creator_user_id BIGINT UNSIGNED NOT NULL,
         creator_name VARCHAR(255) NOT NULL,
@@ -96,6 +102,7 @@ CREATE TABLE IF NOT EXISTS inventory_counts (
     version INTEGER NOT NULL DEFAULT 1,
     categories_json TEXT NOT NULL,
     supplier_ids_json TEXT NOT NULL,
+    stock_status TEXT NOT NULL DEFAULT 'all',
     remark TEXT NOT NULL DEFAULT '',
     creator_user_id INTEGER NOT NULL,
     creator_name TEXT NOT NULL,
@@ -160,6 +167,268 @@ class InventoryCountStore:
         if self.database.backend == "sqlite" and self.db_path is not None:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+
+    def inventory_dashboard(
+        self,
+        keyword: str = "",
+        stock_status: str = "positive",
+        categories: list[str] | None = None,
+        supplier_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        categories = categories or []
+        supplier_ids = supplier_ids or []
+        with self._connect() as conn:
+            all_rows = conn.execute("SELECT unit, quantity FROM inventory_items").fetchall()
+            totals: dict[str, Decimal] = {}
+            positive_item_count = 0
+            for row in all_rows:
+                quantity = Decimal(str(row["quantity"]))
+                if quantity > 0:
+                    positive_item_count += 1
+                    totals[row["unit"]] = totals.get(row["unit"], Decimal("0")) + quantity
+
+            conditions: list[str] = []
+            params: list[Any] = []
+            numeric_quantity = "CAST(i.quantity AS DECIMAL(30, 6))" if self.database.backend == "mysql" else "CAST(i.quantity AS REAL)"
+            if stock_status == "positive":
+                conditions.append(f"{numeric_quantity} > 0")
+            elif stock_status == "zero":
+                conditions.append(f"{numeric_quantity} = 0")
+            elif stock_status != "all":
+                raise ValueError("库存状态筛选不在允许范围内")
+            if keyword.strip():
+                value = f"%{keyword.strip()}%"
+                conditions.append("(i.name LIKE ? OR i.code LIKE ? OR i.specification LIKE ? OR i.supplier_name LIKE ?)")
+                params.extend([value, value, value, value])
+            if categories:
+                conditions.append(f"i.name IN ({','.join('?' for _ in categories)})")
+                params.extend(categories)
+            if supplier_ids:
+                conditions.append(f"i.supplier_id IN ({','.join('?' for _ in supplier_ids)})")
+                params.extend(supplier_ids)
+            where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            rows = conn.execute(
+                f"""
+                SELECT i.id, i.name, i.code, i.specification, i.supplier_id, i.supplier_name,
+                       i.unit, i.quantity, i.remark,
+                       COALESCE((SELECT MAX(m.created_at) FROM inventory_movements m WHERE m.item_id = i.id), '') AS last_movement_at
+                FROM inventory_items i
+                {where}
+                ORDER BY i.name ASC, i.code ASC
+                """,
+                params,
+            ).fetchall()
+            pending_row = conn.execute(
+                "SELECT COUNT(*) AS count FROM inventory_counts WHERE status IN ('草稿', '盘点中', '已退回', '待审核')"
+            ).fetchone()
+        return {
+            "items": [dict(row) for row in rows],
+            "summary": {
+                "positive_item_count": positive_item_count,
+                "totals_by_unit": {unit: self._format_decimal(value) for unit, value in sorted(totals.items())},
+                "pending_count_count": int(pending_row["count"] if pending_row else 0),
+            },
+        }
+
+    def create_count(
+        self,
+        draft: InventoryCountDraft,
+        creator_user_id: int,
+        creator_name: str,
+        assignee_name: str,
+    ) -> InventoryCountRecord:
+        draft.validate_required()
+        now = self._now()
+        prefix = f"PD{now[:10].replace('-', '')}"
+        with self._connect() as conn:
+            lock_suffix = " FOR UPDATE" if self.database.backend == "mysql" else ""
+            row = conn.execute(
+                f"SELECT count_no FROM inventory_counts WHERE count_no LIKE ? ORDER BY count_no DESC LIMIT 1{lock_suffix}",
+                (f"{prefix}%",),
+            ).fetchone()
+            sequence = int(str(row["count_no"])[-4:]) + 1 if row else 1
+            count_no = f"{prefix}{sequence:04d}"
+            cursor = conn.execute(
+                """
+                INSERT INTO inventory_counts (
+                    count_no, title, mode, status, version, categories_json, supplier_ids_json, stock_status,
+                    remark, creator_user_id, creator_name, assignee_user_id, assignee_name, created_at
+                ) VALUES (?, ?, ?, '草稿', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    count_no,
+                    draft.title,
+                    draft.mode,
+                    json.dumps(draft.categories, ensure_ascii=False),
+                    json.dumps(draft.supplier_ids),
+                    draft.stock_status,
+                    draft.remark,
+                    creator_user_id,
+                    creator_name,
+                    draft.assignee_user_id,
+                    assignee_name,
+                    now,
+                ),
+            )
+            count_id = int(cursor.lastrowid)
+            self._insert_event(conn, count_id, "创建盘点", "", "草稿", creator_user_id, creator_name, "")
+            conn.commit()
+        record = self.get_count(count_id)
+        if record is None:
+            raise RuntimeError("盘点单创建失败")
+        return record
+
+    def list_counts(self) -> list[InventoryCountRecord]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM inventory_counts ORDER BY created_at DESC, id DESC").fetchall()
+            return [self._row_to_count(conn, row, include_detail=False) for row in rows]
+
+    def get_count(self, count_id: int) -> InventoryCountRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM inventory_counts WHERE id = ?", (count_id,)).fetchone()
+            return self._row_to_count(conn, row, include_detail=True) if row else None
+
+    def start_count(
+        self,
+        count_id: int,
+        version: int,
+        operator_user_id: int,
+        operator_name: str,
+    ) -> InventoryCountRecord:
+        now = self._now()
+        with self._connect() as conn:
+            lock_suffix = " FOR UPDATE" if self.database.backend == "mysql" else ""
+            count = conn.execute(f"SELECT * FROM inventory_counts WHERE id = ?{lock_suffix}", (count_id,)).fetchone()
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] != "草稿":
+                raise ValueError("只有草稿盘点单可以开始")
+            if int(count["version"]) != version:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            categories = json.loads(count["categories_json"] or "[]")
+            supplier_ids = json.loads(count["supplier_ids_json"] or "[]")
+            conditions: list[str] = []
+            params: list[Any] = []
+            if categories:
+                conditions.append(f"name IN ({','.join('?' for _ in categories)})")
+                params.extend(categories)
+            if supplier_ids:
+                conditions.append(f"supplier_id IN ({','.join('?' for _ in supplier_ids)})")
+                params.extend(supplier_ids)
+            quantity = "CAST(quantity AS DECIMAL(30, 6))" if self.database.backend == "mysql" else "CAST(quantity AS REAL)"
+            if count["stock_status"] == "positive":
+                conditions.append(f"{quantity} > 0")
+            elif count["stock_status"] == "zero":
+                conditions.append(f"{quantity} = 0")
+            where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            items = conn.execute(
+                f"""
+                SELECT id, name, code, specification, supplier_id, supplier_name, unit, quantity
+                FROM inventory_items {where} ORDER BY name ASC, code ASC
+                """,
+                params,
+            ).fetchall()
+            if not items:
+                raise ValueError("盘点范围内没有物料")
+            conn.executemany(
+                """
+                INSERT INTO inventory_count_items (
+                    count_id, item_id, item_name, item_code, item_specification,
+                    supplier_id, supplier_name, item_unit, snapshot_quantity, snapshot_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        count_id,
+                        row["id"],
+                        row["name"],
+                        row["code"],
+                        row["specification"],
+                        row["supplier_id"],
+                        row["supplier_name"],
+                        row["unit"],
+                        row["quantity"],
+                        now,
+                    )
+                    for row in items
+                ],
+            )
+            result = conn.execute(
+                "UPDATE inventory_counts SET status = '盘点中', started_at = ?, version = version + 1 WHERE id = ? AND version = ?",
+                (now, count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            self._insert_event(conn, count_id, "开始盘点", "草稿", "盘点中", operator_user_id, operator_name, "")
+            conn.commit()
+        record = self.get_count(count_id)
+        if record is None:
+            raise RuntimeError("盘点单读取失败")
+        return record
+
+    def _row_to_count(self, conn, row, include_detail: bool) -> InventoryCountRecord:
+        items: list[dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
+        if include_detail:
+            items = [dict(item) for item in conn.execute("SELECT * FROM inventory_count_items WHERE count_id = ? ORDER BY item_name, item_code", (row["id"],)).fetchall()]
+            events = [dict(event) for event in conn.execute("SELECT * FROM inventory_count_events WHERE count_id = ? ORDER BY id", (row["id"],)).fetchall()]
+        return InventoryCountRecord(
+            id=int(row["id"]),
+            count_no=row["count_no"],
+            title=row["title"],
+            mode=row["mode"],
+            status=row["status"],
+            version=int(row["version"]),
+            categories=json.loads(row["categories_json"] or "[]"),
+            supplier_ids=json.loads(row["supplier_ids_json"] or "[]"),
+            stock_status=row["stock_status"],
+            remark=row["remark"],
+            creator_user_id=int(row["creator_user_id"]),
+            creator_name=row["creator_name"],
+            assignee_user_id=int(row["assignee_user_id"]),
+            assignee_name=row["assignee_name"],
+            created_at=row["created_at"],
+            started_at=row["started_at"],
+            submitted_at=row["submitted_at"],
+            reviewer_user_id=row["reviewer_user_id"],
+            reviewer_name=row["reviewer_name"],
+            reviewed_at=row["reviewed_at"],
+            review_note=row["review_note"],
+            voided_by_user_id=row["voided_by_user_id"],
+            voided_by_name=row["voided_by_name"],
+            voided_at=row["voided_at"],
+            void_reason=row["void_reason"],
+            items=items,
+            events=events,
+        )
+
+    def _insert_event(
+        self,
+        conn,
+        count_id: int,
+        event_type: str,
+        from_status: str,
+        to_status: str,
+        operator_user_id: int,
+        operator_name: str,
+        note: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO inventory_count_events (
+                count_id, event_type, from_status, to_status, operator_user_id, operator_name, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (count_id, event_type, from_status, to_status, operator_user_id, operator_name, note, self._now()),
+        )
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now().isoformat(timespec="seconds")
+
+    @staticmethod
+    def _format_decimal(value: Decimal) -> str:
+        return format(value.normalize(), "f")
 
     def _connect(self):
         if self.database.backend == "mysql":

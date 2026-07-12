@@ -8,6 +8,7 @@ from typing import Any
 COUNT_MODES = ("明盘", "盲盘")
 COUNT_STATUSES = ("草稿", "盘点中", "待审核", "已退回", "已完成", "已作废")
 EDITABLE_COUNT_STATUSES = ("盘点中", "已退回")
+STOCK_STATUSES = ("all", "positive", "zero")
 
 
 def _positive_int(value: Any) -> int:
@@ -35,6 +36,7 @@ class InventoryCountDraft:
     assignee_user_id: int
     categories: list[str] = field(default_factory=list)
     supplier_ids: list[int] = field(default_factory=list)
+    stock_status: str = "all"
     remark: str = ""
 
     @classmethod
@@ -45,6 +47,7 @@ class InventoryCountDraft:
             assignee_user_id=_positive_int(data.get("assignee_user_id")),
             categories=list(dict.fromkeys(str(item).strip() for item in data.get("categories", []) if str(item).strip())),
             supplier_ids=list(dict.fromkeys(_positive_int(item) for item in data.get("supplier_ids", []) if _positive_int(item))),
+            stock_status=str(data.get("stock_status", "all") or "all").strip(),
             remark=str(data.get("remark", "")).strip(),
         )
 
@@ -55,6 +58,8 @@ class InventoryCountDraft:
             raise ValueError("盘点模式不在允许范围内")
         if not self.assignee_user_id:
             raise ValueError("请选择盘点负责人")
+        if self.stock_status not in STOCK_STATUSES:
+            raise ValueError("库存状态筛选不在允许范围内")
 
 
 @dataclass
@@ -98,6 +103,7 @@ class InventoryCountRecord:
     version: int
     categories: list[str]
     supplier_ids: list[int]
+    stock_status: str
     remark: str
     creator_user_id: int
     creator_name: str
