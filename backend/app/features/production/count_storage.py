@@ -604,6 +604,40 @@ class InventoryCountStore:
             conn.commit()
         return self._require_count(count_id)
 
+    def void_count(
+        self,
+        count_id: int,
+        version: int,
+        operator_user_id: int,
+        operator_name: str,
+        reason: str,
+    ) -> InventoryCountRecord:
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("请填写作废原因")
+        now = self._now()
+        with self._connect() as conn:
+            count = self._lock_count(conn, count_id)
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] not in ("草稿", "盘点中", "已退回"):
+                raise ValueError("当前状态不能作废")
+            self._require_version(count, version)
+            result = conn.execute(
+                """
+                UPDATE inventory_counts
+                SET status = '已作废', voided_by_user_id = ?, voided_by_name = ?,
+                    voided_at = ?, void_reason = ?, version = version + 1
+                WHERE id = ? AND version = ?
+                """,
+                (operator_user_id, operator_name, now, reason, count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            self._insert_event(conn, count_id, "作废盘点", count["status"], "已作废", operator_user_id, operator_name, reason)
+            conn.commit()
+        return self._require_count(count_id)
+
     def _lock_count(self, conn, count_id: int):
         suffix = " FOR UPDATE" if self.database.backend == "mysql" else ""
         return conn.execute(f"SELECT * FROM inventory_counts WHERE id = ?{suffix}", (count_id,)).fetchone()

@@ -1,8 +1,12 @@
 import sqlite3
 import unittest
+import os
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 from backend.app.features.production.count_models import InventoryCountDraft, InventoryCountEntry
 from backend.app.features.production.count_storage import InventoryCountStore, MYSQL_COUNT_SCHEMA
@@ -14,6 +18,7 @@ from backend.app.features.production.count_workbook import (
 )
 from backend.app.features.production.models import InventoryItem, InventoryMovement
 from backend.app.features.production.storage import InventoryStore
+from backend.app.main import create_app
 
 
 class InventoryCountModelTest(unittest.TestCase):
@@ -342,6 +347,144 @@ class InventoryCountWorkbookTest(InventoryCountStoreTest):
 
         self.assertEqual(dashboard_book.sheetnames, ["库存看板"])
         self.assertEqual(result_book.sheetnames, ["盘点结果", "操作记录"])
+
+
+class InventoryCountApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"})
+        self.env.start()
+        root = Path(self.tmpdir.name)
+        self.client = TestClient(
+            create_app(
+                frontend_dist=root / "dist",
+                accounts_db_path=root / "accounts.sqlite3",
+                suppliers_db_path=root / "suppliers.sqlite3",
+                inventory_db_path=root / "inventory.sqlite3",
+            )
+        )
+        login = self.client.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"})
+        self.assertEqual(login.status_code, 200)
+        self.admin = login.json()["user"]
+        supplier = self.client.post(
+            "/api/reconciliation/suppliers",
+            json={
+                "company_name": "盘点供应商",
+                "contact_name": "张三",
+                "phone": "13800000000",
+                "address": "深圳",
+                "tax_number": "",
+                "account_number": "",
+                "bank_branch": "",
+            },
+        ).json()["supplier"]
+        self.item = self.client.post(
+            "/api/production/inventory-items",
+            json={
+                "name": "LCD",
+                "code": "LCD-API-001",
+                "specification": "4.3寸",
+                "supplier_id": supplier["id"],
+                "unit": "PCS",
+                "quantity": "10",
+                "remark": "",
+            },
+        ).json()["item"]
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmpdir.cleanup()
+
+    def test_catalog_assignees_dashboard_and_blind_count_routes(self):
+        catalog = self.client.get("/api/accounts/permissions/catalog").json()["items"]
+        codes = {item["codename"] for item in catalog}
+        self.assertTrue(
+            {
+                "nav_production_inventory_count",
+                "action_inventory_count_create",
+                "action_inventory_count_entry",
+                "action_inventory_count_submit",
+                "action_inventory_count_review",
+                "action_inventory_count_export",
+            }
+            <= codes
+        )
+        assignees = self.client.get("/api/production/inventory-count-assignees")
+        self.assertEqual(assignees.status_code, 200)
+        self.assertEqual(assignees.json()["items"][0]["username"], "admin")
+        dashboard = self.client.get("/api/production/inventory-dashboard")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard.json()["items"][0]["code"], "LCD-API-001")
+
+        created = self.client.post(
+            "/api/production/inventory-counts",
+            json={"title": "API盲盘", "mode": "盲盘", "assignee_user_id": self.admin["id"]},
+        )
+        self.assertEqual(created.status_code, 200)
+        count = created.json()["count"]
+        started = self.client.post(
+            f"/api/production/inventory-counts/{count['id']}/start",
+            json={"version": count["version"]},
+        )
+        self.assertEqual(started.status_code, 200)
+        detail = started.json()["count"]
+        self.assertNotIn("snapshot_quantity", detail["items"][0])
+        self.assertNotIn("difference_quantity", detail["items"][0])
+
+    def test_count_entry_submit_export_and_void_actions(self):
+        count = self.client.post(
+            "/api/production/inventory-counts",
+            json={"title": "API明盘", "mode": "明盘", "assignee_user_id": self.admin["id"]},
+        ).json()["count"]
+        count = self.client.post(
+            f"/api/production/inventory-counts/{count['id']}/start", json={"version": count["version"]}
+        ).json()["count"]
+        template = self.client.get(f"/api/production/inventory-counts/{count['id']}/template")
+        self.assertEqual(template.status_code, 200)
+        self.assertTrue(template.content.startswith(b"PK"))
+        count = self.client.put(
+            f"/api/production/inventory-counts/{count['id']}/entries",
+            json={"version": count["version"], "entries": [{"item_id": self.item["id"], "actual_quantity": "10"}]},
+        ).json()["count"]
+        submitted = self.client.post(
+            f"/api/production/inventory-counts/{count['id']}/submit", json={"version": count["version"]}
+        )
+        self.assertEqual(submitted.status_code, 200)
+        exported = self.client.get(f"/api/production/inventory-counts/{count['id']}/export")
+        self.assertEqual(exported.status_code, 200)
+        self.assertTrue(exported.content.startswith(b"PK"))
+
+        another = self.client.post(
+            "/api/production/inventory-counts",
+            json={"title": "待作废", "mode": "明盘", "assignee_user_id": self.admin["id"]},
+        ).json()["count"]
+        voided = self.client.post(
+            f"/api/production/inventory-counts/{another['id']}/void",
+            json={"version": another["version"], "reason": "范围选错"},
+        )
+        self.assertEqual(voided.status_code, 200)
+        self.assertEqual(voided.json()["count"]["status"], "已作废")
+
+    def test_count_routes_require_count_permissions(self):
+        role = self.client.post("/api/accounts/roles", json={"name": "无盘点权限", "is_active": True}).json()["role"]
+        self.client.put(f"/api/accounts/roles/{role['id']}/permissions", json={"permissions": ["nav_contract_history"]})
+        self.client.post(
+            "/api/accounts/users",
+            json={"username": "no_count", "password": "no-count-password", "name": "无权限", "role_id": role["id"]},
+        )
+        root = Path(self.tmpdir.name)
+        restricted = TestClient(
+            create_app(
+                frontend_dist=root / "dist",
+                accounts_db_path=root / "accounts.sqlite3",
+                suppliers_db_path=root / "suppliers.sqlite3",
+                inventory_db_path=root / "inventory.sqlite3",
+            )
+        )
+        self.assertEqual(restricted.post("/api/auth/login", json={"username": "no_count", "password": "no-count-password"}).status_code, 200)
+
+        self.assertEqual(restricted.get("/api/production/inventory-dashboard").status_code, 403)
+        self.assertEqual(restricted.post("/api/production/inventory-counts", json={}).status_code, 403)
 
 
 if __name__ == "__main__":

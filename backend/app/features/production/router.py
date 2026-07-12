@@ -13,17 +13,20 @@ from ...shared.files import safe_filename
 from ..reconciliation.storage import SupplierStore
 from .models import INVENTORY_MOVEMENT_TYPES, INVENTORY_NAMES, INVENTORY_UNITS, SAMPLE_CATEGORIES, SAMPLE_DELIVERY_STATUSES, SAMPLE_MATERIAL_NAMES, SAMPLE_STATUSES, BomRecord, InventoryItem, InventoryMovement, SampleRecord
 from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventoryStore
+from .count_router import create_inventory_count_router
 
 
 def create_production_router(
     inventory_db_path: Path | DatabaseConfig = INVENTORY_DB_PATH,
     suppliers_db_path: Path | DatabaseConfig = SUPPLIERS_DB_PATH,
     require_permission: Callable[[str], Any] | None = None,
+    list_active_users: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> APIRouter:
     inventory_store = InventoryStore(inventory_db_path)
     supplier_store = SupplierStore(suppliers_db_path)
     router = APIRouter(prefix="/production", tags=["production"])
     can = require_permission or (lambda _: lambda: None)
+    router.include_router(create_inventory_count_router(inventory_db_path, can, list_active_users or (lambda: [])))
 
     @router.get("/inventory-names", dependencies=[Depends(can("nav_production_inventory"))])
     def list_inventory_names() -> dict[str, Any]:

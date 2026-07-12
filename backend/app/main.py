@@ -50,6 +50,7 @@ def create_app(
             inventory_database,
             supplier_database,
             require_permission,
+            account_store.list_active_user_summaries,
         ),
         prefix="/api",
     )
