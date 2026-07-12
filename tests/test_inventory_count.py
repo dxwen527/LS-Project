@@ -1,10 +1,17 @@
 import sqlite3
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from backend.app.features.production.count_models import InventoryCountDraft, InventoryCountEntry
 from backend.app.features.production.count_storage import InventoryCountStore, MYSQL_COUNT_SCHEMA
+from backend.app.features.production.count_workbook import (
+    build_count_result_workbook,
+    build_count_template,
+    build_inventory_dashboard_workbook,
+    parse_count_workbook,
+)
 from backend.app.features.production.models import InventoryItem, InventoryMovement
 from backend.app.features.production.storage import InventoryStore
 
@@ -264,6 +271,77 @@ class InventoryCountLifecycleTest(InventoryCountStoreTest):
         self.assertEqual(self.counts.get_count(count.id).status, "待审核")
         self.assertEqual(self.inventory.get_item(item.id).quantity, "0")
         self.assertFalse(any(row.source_type == "inventory_count_item" for row in self.inventory.list_inventory_movements()))
+
+
+class InventoryCountWorkbookTest(InventoryCountStoreTest):
+    def started_count(self, mode: str = "盲盘"):
+        self.create_item("LCD", "LCD-XLSX-001", "12")
+        self.create_item("FPC", "FPC-XLSX-001", "3")
+        created = self.counts.create_count(
+            InventoryCountDraft.from_dict({"title": "Excel盘点", "mode": mode, "assignee_user_id": 8}),
+            7,
+            "创建人",
+            "盘点人",
+        )
+        return self.counts.start_count(created.id, 1, 7, "创建人")
+
+    def test_blind_template_hides_book_quantity_and_parse_returns_all_entries(self):
+        from openpyxl import load_workbook
+
+        count = self.started_count("盲盘")
+        workbook = load_workbook(BytesIO(build_count_template(count)))
+        sheet = workbook["盘点明细"]
+        headers = [cell.value for cell in sheet[4]]
+        self.assertNotIn("账面数量", headers)
+        actual_column = headers.index("实盘数量") + 1
+        sheet.cell(5, actual_column, 11)
+        sheet.cell(6, actual_column, 3)
+        output = BytesIO()
+        workbook.save(output)
+
+        parsed = parse_count_workbook(output.getvalue(), count)
+
+        self.assertEqual(parsed.errors, [])
+        self.assertEqual([entry.actual_quantity for entry in parsed.entries], ["11", "3"])
+
+    def test_visible_template_includes_book_quantity(self):
+        from openpyxl import load_workbook
+
+        count = self.started_count("明盘")
+        workbook = load_workbook(BytesIO(build_count_template(count)))
+        headers = [cell.value for cell in workbook["盘点明细"][4]]
+
+        self.assertIn("账面数量", headers)
+
+    def test_import_rejects_wrong_count_duplicate_and_missing_rows_as_one_batch(self):
+        from openpyxl import load_workbook
+
+        count = self.started_count("明盘")
+        workbook = load_workbook(BytesIO(build_count_template(count)))
+        sheet = workbook["盘点明细"]
+        sheet["B2"] = "PD-WRONG"
+        sheet.cell(6, 1, sheet.cell(5, 1).value)
+        sheet.delete_rows(5, 1)
+        output = BytesIO()
+        workbook.save(output)
+
+        parsed = parse_count_workbook(output.getvalue(), count)
+
+        self.assertTrue(parsed.errors)
+        self.assertTrue(any("盘点单号不匹配" in error for error in parsed.errors))
+        self.assertEqual(parsed.entries, [])
+
+    def test_dashboard_and_result_exports_are_valid_workbooks(self):
+        from openpyxl import load_workbook
+
+        count = self.started_count("明盘")
+        dashboard = self.counts.inventory_dashboard(stock_status="positive")
+
+        dashboard_book = load_workbook(BytesIO(build_inventory_dashboard_workbook(dashboard)))
+        result_book = load_workbook(BytesIO(build_count_result_workbook(count)))
+
+        self.assertEqual(dashboard_book.sheetnames, ["库存看板"])
+        self.assertEqual(result_book.sheetnames, ["盘点结果", "操作记录"])
 
 
 if __name__ == "__main__":
