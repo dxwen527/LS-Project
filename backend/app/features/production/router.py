@@ -11,7 +11,7 @@ from ...core.database import DatabaseConfig
 from ...core.paths import INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
 from ...shared.files import safe_filename
 from ..reconciliation.storage import SupplierStore
-from .models import INVENTORY_NAMES, INVENTORY_UNITS, BomRecord, InventoryItem
+from .models import INVENTORY_MOVEMENT_TYPES, INVENTORY_NAMES, INVENTORY_UNITS, SAMPLE_CATEGORIES, SAMPLE_DELIVERY_STATUSES, SAMPLE_MATERIAL_NAMES, SAMPLE_STATUSES, BomRecord, InventoryItem, InventoryMovement, SampleRecord
 from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventoryStore
 
 
@@ -33,6 +33,30 @@ def create_production_router(
     def list_inventory_units() -> dict[str, Any]:
         return {"items": list(INVENTORY_UNITS)}
 
+    @router.get("/inventory-movement-types", dependencies=[Depends(can("nav_production_movements"))])
+    def list_inventory_movement_types() -> dict[str, Any]:
+        return {"items": list(INVENTORY_MOVEMENT_TYPES)}
+
+    @router.get("/inventory-movement-items", dependencies=[Depends(can("nav_production_movements"))])
+    def list_inventory_movement_items() -> dict[str, Any]:
+        return {"items": [item.to_dict() for item in inventory_store.list_items()]}
+
+    @router.get("/sample-material-names", dependencies=[Depends(can("nav_production_samples"))])
+    def list_sample_material_names() -> dict[str, Any]:
+        return {"items": list(SAMPLE_MATERIAL_NAMES)}
+
+    @router.get("/sample-categories", dependencies=[Depends(can("nav_production_samples"))])
+    def list_sample_categories() -> dict[str, Any]:
+        return {"items": list(SAMPLE_CATEGORIES)}
+
+    @router.get("/sample-statuses", dependencies=[Depends(can("nav_production_samples"))])
+    def list_sample_statuses() -> dict[str, Any]:
+        return {"items": list(SAMPLE_DELIVERY_STATUSES)}
+
+    @router.get("/sample-production-statuses", dependencies=[Depends(can("nav_production_samples"))])
+    def list_sample_production_statuses() -> dict[str, Any]:
+        return {"items": list(SAMPLE_STATUSES)}
+
     @router.get("/inventory-items", dependencies=[Depends(can("nav_production_inventory"))])
     def list_inventory_items() -> dict[str, Any]:
         return {"items": [item.to_dict() for item in inventory_store.list_items()]}
@@ -40,6 +64,14 @@ def create_production_router(
     @router.get("/boms", dependencies=[Depends(can("nav_production_bom"))])
     def list_boms() -> dict[str, Any]:
         return {"items": [bom.to_dict() for bom in inventory_store.list_boms()]}
+
+    @router.get("/samples", dependencies=[Depends(can("nav_production_samples"))])
+    def list_samples() -> dict[str, Any]:
+        return {"items": [sample.to_dict() for sample in inventory_store.list_samples()]}
+
+    @router.get("/inventory-movements", dependencies=[Depends(can("nav_production_movements"))])
+    def list_inventory_movements() -> dict[str, Any]:
+        return {"items": [movement.to_dict() for movement in inventory_store.list_inventory_movements()]}
 
     @router.get("/boms/{bom_id}", dependencies=[Depends(can("nav_production_bom"))])
     def get_bom(bom_id: int) -> dict[str, Any]:
@@ -90,6 +122,28 @@ def create_production_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"bom": bom.to_dict()}
 
+    @router.post(
+        "/samples",
+        dependencies=[Depends(can("nav_production_samples")), Depends(can("action_sample_save"))],
+    )
+    def create_sample(payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            sample = inventory_store.create_sample(SampleRecord.from_dict(payload))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"sample": sample.to_dict()}
+
+    @router.post(
+        "/inventory-movements",
+        dependencies=[Depends(can("nav_production_movements")), Depends(can("action_inventory_movement_save"))],
+    )
+    def create_inventory_movement(payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            movement = inventory_store.create_inventory_movement(InventoryMovement.from_dict(payload))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"movement": movement.to_dict()}
+
     @router.patch(
         "/boms/{bom_id}",
         dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_save"))],
@@ -105,6 +159,19 @@ def create_production_router(
             raise HTTPException(status_code=404, detail="BOM不存在")
         return {"bom": bom.to_dict()}
 
+    @router.patch(
+        "/samples/{sample_id}",
+        dependencies=[Depends(can("nav_production_samples")), Depends(can("action_sample_save"))],
+    )
+    def update_sample(sample_id: int, payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            sample = inventory_store.update_sample(sample_id, SampleRecord.from_dict(payload))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if sample is None:
+            raise HTTPException(status_code=404, detail="样品登记不存在")
+        return {"sample": sample.to_dict()}
+
     @router.delete(
         "/boms/{bom_id}",
         dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_delete"))],
@@ -112,6 +179,28 @@ def create_production_router(
     def delete_bom(bom_id: int) -> dict[str, bool]:
         if not inventory_store.delete_bom(bom_id):
             raise HTTPException(status_code=404, detail="BOM不存在")
+        return {"ok": True}
+
+    @router.delete(
+        "/samples/{sample_id}",
+        dependencies=[Depends(can("nav_production_samples")), Depends(can("action_sample_delete"))],
+    )
+    def delete_sample(sample_id: int) -> dict[str, bool]:
+        if not inventory_store.delete_sample(sample_id):
+            raise HTTPException(status_code=404, detail="样品登记不存在")
+        return {"ok": True}
+
+    @router.delete(
+        "/inventory-movements/{movement_id}",
+        dependencies=[Depends(can("nav_production_movements")), Depends(can("action_inventory_movement_delete"))],
+    )
+    def delete_inventory_movement(movement_id: int) -> dict[str, bool]:
+        try:
+            deleted = inventory_store.delete_inventory_movement(movement_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="出入库流水不存在")
         return {"ok": True}
 
     @router.post(

@@ -17,6 +17,8 @@ PERMISSION_CATALOG = [
     {"codename": "nav_reconciliation", "name": "供应商管理", "kind": "menu", "group": "采购管理"},
     {"codename": "nav_production_inventory", "name": "存货明细", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_production_bom", "name": "BOM管理", "kind": "menu", "group": "生产管理"},
+    {"codename": "nav_production_samples", "name": "样品登记", "kind": "menu", "group": "生产管理"},
+    {"codename": "nav_production_movements", "name": "出入库管理", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_accounts_users", "name": "用户管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_roles", "name": "角色管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_permissions", "name": "权限管理", "kind": "menu", "group": "账号管理"},
@@ -32,6 +34,10 @@ PERMISSION_CATALOG = [
     {"codename": "action_inventory_delete", "name": "删除存货", "kind": "action", "group": "存货明细"},
     {"codename": "action_bom_save", "name": "新增和编辑BOM", "kind": "action", "group": "BOM管理"},
     {"codename": "action_bom_delete", "name": "删除BOM", "kind": "action", "group": "BOM管理"},
+    {"codename": "action_sample_save", "name": "新增和编辑样品登记", "kind": "action", "group": "样品登记"},
+    {"codename": "action_sample_delete", "name": "删除样品登记", "kind": "action", "group": "样品登记"},
+    {"codename": "action_inventory_movement_save", "name": "新增出入库流水", "kind": "action", "group": "出入库管理"},
+    {"codename": "action_inventory_movement_delete", "name": "删除出入库流水", "kind": "action", "group": "出入库管理"},
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]

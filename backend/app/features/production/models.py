@@ -24,6 +24,11 @@ INVENTORY_NAMES = (
 )
 
 INVENTORY_UNITS = ("PCS", "瓶", "卷", "套")
+INVENTORY_MOVEMENT_TYPES = ("入库", "出库", "调整")
+SAMPLE_DELIVERY_STATUSES = ("已完成", "跟进中")
+SAMPLE_CATEGORIES = ("LCM", "ZC")
+SAMPLE_MATERIAL_NAMES = ("LCD", "IC", "FPC", "BL", "OCA", "盖板")
+SAMPLE_STATUSES = ("跟进中", "已出样", "已量产")
 
 
 @dataclass
@@ -65,6 +70,77 @@ class InventoryItem:
         if self.unit not in INVENTORY_UNITS:
             raise ValueError("单位不在允许范围内")
         self.quantity = _normalize_quantity(self.quantity)
+
+
+@dataclass
+class InventoryMovement:
+    movement_type: str
+    item_id: int
+    quantity: str
+    business_date: str
+    operator: str = ""
+    remark: str = ""
+    id: int | None = None
+    movement_no: str = ""
+    item_name: str = ""
+    item_code: str = ""
+    item_specification: str = ""
+    item_unit: str = ""
+    change_quantity: str = ""
+    before_quantity: str = ""
+    after_quantity: str = ""
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "InventoryMovement":
+        return cls(
+            id=data.get("id"),
+            movement_no=str(data.get("movement_no", "")).strip(),
+            movement_type=str(data.get("movement_type", "")).strip(),
+            item_id=_int_value(data.get("item_id")),
+            item_name=str(data.get("item_name", "")).strip(),
+            item_code=str(data.get("item_code", "")).strip(),
+            item_specification=str(data.get("item_specification", "")).strip(),
+            item_unit=str(data.get("item_unit", "")).strip(),
+            quantity=str(data.get("quantity", "")).strip(),
+            change_quantity=str(data.get("change_quantity", "")).strip(),
+            before_quantity=str(data.get("before_quantity", "")).strip(),
+            after_quantity=str(data.get("after_quantity", "")).strip(),
+            business_date=str(data.get("business_date", "")).strip(),
+            operator=str(data.get("operator", "")).strip(),
+            remark=str(data.get("remark", "")).strip(),
+            created_at=str(data.get("created_at", "")).strip(),
+        )
+
+    def validate_required(self) -> None:
+        if not all([self.movement_type, self.item_id, self.quantity, self.business_date]):
+            raise ValueError("请选择出入库类型、存货并填写数量和业务日期")
+        if self.movement_type not in INVENTORY_MOVEMENT_TYPES:
+            raise ValueError("出入库类型不在允许范围内")
+        if self.movement_type == "调整":
+            self.quantity = _normalize_quantity(self.quantity)
+        else:
+            self.quantity = _normalize_positive_decimal(self.quantity, "数量")
+
+    def apply_to(self, current_quantity: str) -> tuple[str, str, str]:
+        self.validate_required()
+        before = _decimal_value(current_quantity, "当前库存")
+        amount = _decimal_value(self.quantity, "数量")
+        if self.movement_type == "入库":
+            change = amount
+            after = before + amount
+        elif self.movement_type == "出库":
+            change = -amount
+            after = before - amount
+            if after < 0:
+                raise ValueError("库存不足，不能出库")
+        else:
+            after = amount
+            change = after - before
+        return (_format_decimal(change), _format_decimal(before), _format_decimal(after))
 
 
 @dataclass
@@ -158,6 +234,100 @@ class BomRecord:
             component.validate_required()
 
 
+@dataclass
+class SampleMaterial:
+    material_name: str
+    material_model: str
+    supplier_part_number: str
+    supplier: str
+    delivery_status: str
+    id: int | None = None
+    sample_id: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SampleMaterial":
+        return cls(
+            id=data.get("id"),
+            sample_id=data.get("sample_id"),
+            material_name=str(data.get("material_name", "")).strip(),
+            material_model=str(data.get("material_model", "")).strip(),
+            supplier_part_number=str(data.get("supplier_part_number", "")).strip(),
+            supplier=str(data.get("supplier", "")).strip(),
+            delivery_status=str(data.get("delivery_status", "跟进中") or "跟进中").strip(),
+        )
+
+    def validate_required(self) -> None:
+        if not self.material_name:
+            raise ValueError("请填写物料名称")
+        if self.material_name not in SAMPLE_MATERIAL_NAMES:
+            raise ValueError("物料名称不在允许范围内")
+        if self.delivery_status not in SAMPLE_DELIVERY_STATUSES:
+            raise ValueError("物料交期状态不在允许范围内")
+
+
+@dataclass
+class SampleRecord:
+    sequence: str
+    start_date: str
+    customer: str
+    size: str
+    model: str
+    category: str
+    quantity: str
+    customer_required_date: str
+    sample_status: str
+    production_note: str
+    materials: list[SampleMaterial]
+    id: int | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["completion_status"] = self.completion_status()
+        return payload
+
+    def completion_status(self) -> str:
+        if any(material.delivery_status == "跟进中" for material in self.materials):
+            return "未到齐"
+        return "已到齐"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SampleRecord":
+        return cls(
+            id=data.get("id"),
+            sequence=str(data.get("sequence", "")).strip(),
+            start_date=str(data.get("start_date", "")).strip(),
+            customer=str(data.get("customer", "")).strip(),
+            size=str(data.get("size", "")).strip(),
+            model=str(data.get("model", "")).strip(),
+            category=str(data.get("category", "")).strip(),
+            quantity=str(data.get("quantity", "")).strip(),
+            customer_required_date=str(data.get("customer_required_date", "")).strip(),
+            sample_status=str(data.get("sample_status", "跟进中") or "跟进中").strip(),
+            production_note=str(data.get("production_note", "")).strip(),
+            materials=[SampleMaterial.from_dict(item) for item in data.get("materials", [])],
+            created_at=str(data.get("created_at", "")),
+            updated_at=str(data.get("updated_at", "")),
+        )
+
+    def validate_required(self) -> None:
+        if not all([self.start_date, self.customer, self.model, self.category, self.quantity]):
+            raise ValueError("请填写开始日期、客户、型号、类别和数量")
+        if self.category not in SAMPLE_CATEGORIES:
+            raise ValueError("类别不在允许范围内")
+        if self.sample_status not in SAMPLE_STATUSES:
+            raise ValueError("样品状态不在允许范围内")
+        self.quantity = _normalize_positive_decimal(self.quantity, "数量")
+        if not self.materials:
+            raise ValueError("请至少填写一条物料明细")
+        for material in self.materials:
+            material.validate_required()
+
+
 def _int_value(value: Any) -> int:
     try:
         return int(value)
@@ -186,7 +356,7 @@ def _normalize_non_negative_decimal(value: str, label: str) -> str:
     number = _decimal_value(value, label)
     if number < 0:
         raise ValueError(f"{label}不能为负数")
-    return format(number.normalize(), "f")
+    return _format_decimal(number)
 
 
 def _decimal_value(value: str, label: str) -> Decimal:
@@ -194,3 +364,7 @@ def _decimal_value(value: str, label: str) -> Decimal:
         return Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
         raise ValueError(f"{label}必须是数字") from None
+
+
+def _format_decimal(value: Decimal) -> str:
+    return format(value.normalize(), "f")

@@ -159,10 +159,18 @@ class AccountAuthenticationTest(unittest.TestCase):
             self.assertEqual(by_code["nav_production_inventory"]["name"], "存货明细")
             self.assertEqual(by_code["nav_production_inventory"]["group"], "生产管理")
             self.assertEqual(by_code["nav_production_bom"]["name"], "BOM管理")
+            self.assertEqual(by_code["nav_production_samples"]["name"], "样品登记")
+            self.assertEqual(by_code["nav_production_samples"]["group"], "生产管理")
+            self.assertEqual(by_code["nav_production_movements"]["name"], "出入库管理")
+            self.assertEqual(by_code["nav_production_movements"]["group"], "生产管理")
             self.assertEqual(by_code["action_inventory_save"]["group"], "存货明细")
             self.assertEqual(by_code["action_inventory_delete"]["group"], "存货明细")
             self.assertEqual(by_code["action_bom_save"]["group"], "BOM管理")
             self.assertEqual(by_code["action_bom_delete"]["group"], "BOM管理")
+            self.assertEqual(by_code["action_sample_save"]["group"], "样品登记")
+            self.assertEqual(by_code["action_sample_delete"]["group"], "样品登记")
+            self.assertEqual(by_code["action_inventory_movement_save"]["group"], "出入库管理")
+            self.assertEqual(by_code["action_inventory_movement_delete"]["group"], "出入库管理")
 
             role_id = admin.post("/api/accounts/roles", json={"name": "存货只读", "is_active": True}).json()["role"]["id"]
             admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_production_inventory"]})

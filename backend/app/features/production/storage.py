@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
-from .models import BomComponent, BomRecord, InventoryItem
+from .models import BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
 
 
 class DuplicateInventoryCodeError(ValueError):
@@ -271,6 +271,175 @@ class InventoryStore:
             conn.commit()
         return result.rowcount == 1
 
+    def list_samples(self) -> list[SampleRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, sequence, start_date, customer, size, model, category, quantity,
+                       customer_required_date, production_note, created_at, updated_at
+                       , sample_status
+                FROM sample_records
+                ORDER BY updated_at DESC, id DESC
+                """
+            ).fetchall()
+            return [self._row_to_sample(conn, row, str(index)) for index, row in enumerate(rows, start=1)]
+
+    def get_sample(self, sample_id: int) -> SampleRecord | None:
+        with self._connect() as conn:
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row) if row else None
+
+    def create_sample(self, sample: SampleRecord) -> SampleRecord:
+        sample.validate_required()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO sample_records (
+                    sequence, start_date, customer, size, model, category, quantity,
+                    customer_required_date, sample_status, production_note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+                """,
+                (
+                    "",
+                    sample.start_date,
+                    sample.customer,
+                    sample.size,
+                    sample.model,
+                    sample.category,
+                    sample.quantity,
+                    sample.customer_required_date,
+                    sample.sample_status,
+                    sample.production_note,
+                ),
+            )
+            sample_id = int(cursor.lastrowid)
+            self._replace_sample_materials(conn, sample_id, sample.materials)
+            conn.commit()
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row, self._sample_display_sequence(conn, sample_id))
+
+    def update_sample(self, sample_id: int, sample: SampleRecord) -> SampleRecord | None:
+        sample.validate_required()
+        with self._connect() as conn:
+            if self._get_sample_row(conn, sample_id) is None:
+                return None
+            result = conn.execute(
+                """
+                UPDATE sample_records
+                SET sequence = ?,
+                    start_date = ?,
+                    customer = ?,
+                    size = ?,
+                    model = ?,
+                    category = ?,
+                    quantity = ?,
+                    customer_required_date = ?,
+                    sample_status = ?,
+                    production_note = ?,
+                    updated_at = datetime('now', 'localtime')
+                WHERE id = ?
+                """,
+                (
+                    "",
+                    sample.start_date,
+                    sample.customer,
+                    sample.size,
+                    sample.model,
+                    sample.category,
+                    sample.quantity,
+                    sample.customer_required_date,
+                    sample.sample_status,
+                    sample.production_note,
+                    sample_id,
+                ),
+            )
+            if result.rowcount != 1:
+                return None
+            self._replace_sample_materials(conn, sample_id, sample.materials)
+            conn.commit()
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row, self._sample_display_sequence(conn, sample_id))
+
+    def delete_sample(self, sample_id: int) -> bool:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sample_materials WHERE sample_id = ?", (sample_id,))
+            result = conn.execute("DELETE FROM sample_records WHERE id = ?", (sample_id,))
+            conn.commit()
+        return result.rowcount == 1
+
+    def list_inventory_movements(self) -> list[InventoryMovement]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                       item_specification, item_unit, quantity, change_quantity,
+                       before_quantity, after_quantity, business_date, operator, remark, created_at
+                FROM inventory_movements
+                ORDER BY id DESC
+                """
+            ).fetchall()
+            return [self._row_to_inventory_movement(row) for row in rows]
+
+    def create_inventory_movement(self, movement: InventoryMovement) -> InventoryMovement:
+        movement.validate_required()
+        with self._connect() as conn:
+            item = self._get_item_row(conn, movement.item_id)
+            if item is None:
+                raise ValueError("存货不存在")
+            change_quantity, before_quantity, after_quantity = movement.apply_to(str(item["quantity"]))
+            conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (after_quantity, movement.item_id))
+            cursor = conn.execute(
+                """
+                INSERT INTO inventory_movements (
+                    movement_no, movement_type, item_id, item_name, item_code, item_specification,
+                    item_unit, quantity, change_quantity, before_quantity, after_quantity,
+                    business_date, operator, remark, created_at
+                ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+                """,
+                (
+                    movement.movement_type,
+                    movement.item_id,
+                    item["name"],
+                    item["code"],
+                    item["specification"],
+                    item["unit"],
+                    movement.quantity,
+                    change_quantity,
+                    before_quantity,
+                    after_quantity,
+                    movement.business_date,
+                    movement.operator,
+                    movement.remark,
+                ),
+            )
+            movement_id = int(cursor.lastrowid)
+            movement_no = f"IM{movement_id:08d}"
+            conn.execute("UPDATE inventory_movements SET movement_no = ? WHERE id = ?", (movement_no, movement_id))
+            conn.commit()
+            row = self._get_inventory_movement_row(conn, movement_id)
+            return self._row_to_inventory_movement(row)
+
+    def delete_inventory_movement(self, movement_id: int) -> bool:
+        with self._connect() as conn:
+            movement = self._get_inventory_movement_row(conn, movement_id)
+            if movement is None:
+                return False
+            latest = conn.execute("SELECT id FROM inventory_movements ORDER BY id DESC LIMIT 1").fetchone()
+            if latest is not None and int(latest["id"]) != movement_id:
+                raise ValueError("只能删除最新一条出入库流水")
+            item = self._get_item_row(conn, int(movement["item_id"]))
+            if item is None:
+                raise ValueError("存货不存在")
+            current = Decimal(str(item["quantity"]))
+            change = Decimal(str(movement["change_quantity"]))
+            restored = current - change
+            if restored < 0:
+                raise ValueError("删除后库存不能为负数")
+            conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (self._format_decimal(restored), int(movement["item_id"])))
+            result = conn.execute("DELETE FROM inventory_movements WHERE id = ?", (movement_id,))
+            conn.commit()
+        return result.rowcount == 1
+
     def expand_bom(self, bom_id: int, quantity: str) -> list[dict]:
         try:
             root_quantity = Decimal(str(quantity).strip())
@@ -344,6 +513,69 @@ class InventoryStore:
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sample_records (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        sequence VARCHAR(64) NOT NULL,
+                        start_date VARCHAR(64) NOT NULL,
+                        customer VARCHAR(255) NOT NULL,
+                        size VARCHAR(255) NOT NULL DEFAULT '',
+                        model VARCHAR(255) NOT NULL,
+                        category VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        customer_required_date VARCHAR(64) NOT NULL DEFAULT '',
+                        sample_status VARCHAR(64) NOT NULL DEFAULT '跟进中',
+                        production_note VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        updated_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sample_materials (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        sample_id BIGINT UNSIGNED NOT NULL,
+                        material_name VARCHAR(64) NOT NULL,
+                        material_model VARCHAR(255) NOT NULL DEFAULT '',
+                        supplier_part_number VARCHAR(255) NOT NULL DEFAULT '',
+                        supplier VARCHAR(255) NOT NULL DEFAULT '',
+                        delivery_status VARCHAR(64) NOT NULL,
+                        PRIMARY KEY (id),
+                        KEY idx_sample_materials_sample_id (sample_id),
+                        CONSTRAINT fk_sample_materials_sample_id FOREIGN KEY (sample_id) REFERENCES sample_records (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inventory_movements (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        movement_no VARCHAR(64) NOT NULL DEFAULT '',
+                        movement_type VARCHAR(64) NOT NULL,
+                        item_id BIGINT UNSIGNED NOT NULL,
+                        item_name VARCHAR(255) NOT NULL,
+                        item_code VARCHAR(255) NOT NULL,
+                        item_specification VARCHAR(512) NOT NULL DEFAULT '',
+                        item_unit VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        change_quantity VARCHAR(64) NOT NULL,
+                        before_quantity VARCHAR(64) NOT NULL,
+                        after_quantity VARCHAR(64) NOT NULL,
+                        business_date VARCHAR(64) NOT NULL,
+                        operator VARCHAR(255) NOT NULL DEFAULT '',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_inventory_movements_item_id (item_id),
+                        KEY idx_inventory_movements_business_date (business_date),
+                        CONSTRAINT fk_inventory_movements_item_id FOREIGN KEY (item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                self._ensure_mysql_sample_columns(conn)
                 conn.commit()
                 return
             conn.execute(
@@ -418,6 +650,20 @@ class InventoryStore:
             """
         )
 
+    def _ensure_mysql_sample_columns(self, conn: sqlite3.Connection) -> None:
+        database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+        database_name = database_row["database_name"] if database_row else ""
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM information_schema.columns
+            WHERE table_schema = ? AND table_name = ? AND column_name = ?
+            """,
+            (database_name, "sample_records", "sample_status"),
+        ).fetchone()
+        if int(row["count"] if row else 0) == 0:
+            conn.execute("ALTER TABLE sample_records ADD COLUMN sample_status VARCHAR(64) NOT NULL DEFAULT '跟进中' AFTER customer_required_date")
+
     def _get_item_row(self, conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
         return conn.execute(
             """
@@ -436,6 +682,30 @@ class InventoryStore:
             WHERE id = ?
             """,
             (bom_id,),
+        ).fetchone()
+
+    def _get_sample_row(self, conn: sqlite3.Connection, sample_id: int) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT id, sequence, start_date, customer, size, model, category, quantity,
+                   customer_required_date, production_note, created_at, updated_at,
+                   sample_status
+            FROM sample_records
+            WHERE id = ?
+            """,
+            (sample_id,),
+        ).fetchone()
+
+    def _get_inventory_movement_row(self, conn: sqlite3.Connection, movement_id: int):
+        return conn.execute(
+            """
+            SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                   item_specification, item_unit, quantity, change_quantity,
+                   before_quantity, after_quantity, business_date, operator, remark, created_at
+            FROM inventory_movements
+            WHERE id = ?
+            """,
+            (movement_id,),
         ).fetchone()
 
     def _get_bom_for_parent(self, conn: sqlite3.Connection, parent_item_id: int) -> sqlite3.Row | None:
@@ -460,6 +730,27 @@ class InventoryStore:
             [
                 (bom_id, item.parent_item_id, item.section, item.component_item_id, item.quantity, item.loss_rate, item.remark)
                 for item in components
+            ],
+        )
+
+    def _replace_sample_materials(self, conn: sqlite3.Connection, sample_id: int, materials: list[SampleMaterial]) -> None:
+        conn.execute("DELETE FROM sample_materials WHERE sample_id = ?", (sample_id,))
+        conn.executemany(
+            """
+            INSERT INTO sample_materials (
+                sample_id, material_name, material_model, supplier_part_number, supplier, delivery_status
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    sample_id,
+                    item.material_name,
+                    item.material_model,
+                    item.supplier_part_number,
+                    item.supplier,
+                    item.delivery_status,
+                )
+                for item in materials
             ],
         )
 
@@ -524,6 +815,80 @@ class InventoryStore:
                 )
             )
         return components
+
+    def _sample_display_sequence(self, conn: sqlite3.Connection, sample_id: int) -> str:
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM sample_records
+            ORDER BY updated_at DESC, id DESC
+            """
+        ).fetchall()
+        for index, row in enumerate(rows, start=1):
+            if int(row["id"]) == sample_id:
+                return str(index)
+        return ""
+
+    def _row_to_sample(self, conn: sqlite3.Connection, row: sqlite3.Row, sequence: str | None = None) -> SampleRecord:
+        return SampleRecord(
+            id=row["id"],
+            sequence=sequence if sequence is not None else row["sequence"],
+            start_date=row["start_date"],
+            customer=row["customer"],
+            size=row["size"],
+            model=row["model"],
+            category=row["category"],
+            quantity=row["quantity"],
+            customer_required_date=row["customer_required_date"],
+            sample_status=row["sample_status"],
+            production_note=row["production_note"],
+            materials=self._list_sample_materials(conn, int(row["id"])),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def _list_sample_materials(self, conn: sqlite3.Connection, sample_id: int) -> list[SampleMaterial]:
+        rows = conn.execute(
+            """
+            SELECT id, sample_id, material_name, material_model, supplier_part_number, supplier, delivery_status
+            FROM sample_materials
+            WHERE sample_id = ?
+            ORDER BY id ASC
+            """,
+            (sample_id,),
+        ).fetchall()
+        return [
+            SampleMaterial(
+                id=row["id"],
+                sample_id=row["sample_id"],
+                material_name=row["material_name"],
+                material_model=row["material_model"],
+                supplier_part_number=row["supplier_part_number"],
+                supplier=row["supplier"],
+                delivery_status=row["delivery_status"],
+            )
+            for row in rows
+        ]
+
+    def _row_to_inventory_movement(self, row) -> InventoryMovement:
+        return InventoryMovement(
+            id=row["id"],
+            movement_no=row["movement_no"],
+            movement_type=row["movement_type"],
+            item_id=row["item_id"],
+            item_name=row["item_name"],
+            item_code=row["item_code"],
+            item_specification=row["item_specification"],
+            item_unit=row["item_unit"],
+            quantity=row["quantity"],
+            change_quantity=row["change_quantity"],
+            before_quantity=row["before_quantity"],
+            after_quantity=row["after_quantity"],
+            business_date=row["business_date"],
+            operator=row["operator"],
+            remark=row["remark"],
+            created_at=row["created_at"],
+        )
 
     def _expand_components(
         self,
