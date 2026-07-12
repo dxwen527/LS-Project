@@ -57,8 +57,10 @@ MYSQL_COUNT_SCHEMA = (
         item_unit VARCHAR(64) NOT NULL,
         snapshot_quantity VARCHAR(64) NOT NULL,
         snapshot_at VARCHAR(64) NOT NULL,
+        snapshot_movement_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
         actual_quantity VARCHAR(64) NOT NULL DEFAULT '',
         counted_at VARCHAR(64) NOT NULL DEFAULT '',
+        counted_movement_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
         counted_by_user_id BIGINT UNSIGNED NULL,
         counted_by_name VARCHAR(255) NOT NULL DEFAULT '',
         is_uncounted TINYINT(1) NOT NULL DEFAULT 0,
@@ -133,8 +135,10 @@ CREATE TABLE IF NOT EXISTS inventory_count_items (
     item_unit TEXT NOT NULL,
     snapshot_quantity TEXT NOT NULL,
     snapshot_at TEXT NOT NULL,
+    snapshot_movement_id INTEGER NOT NULL DEFAULT 0,
     actual_quantity TEXT NOT NULL DEFAULT '',
     counted_at TEXT NOT NULL DEFAULT '',
+    counted_movement_id INTEGER NOT NULL DEFAULT 0,
     counted_by_user_id INTEGER,
     counted_by_name TEXT NOT NULL DEFAULT '',
     is_uncounted INTEGER NOT NULL DEFAULT 0,
@@ -323,7 +327,8 @@ class InventoryCountStore:
             where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             items = conn.execute(
                 f"""
-                SELECT id, name, code, specification, supplier_id, supplier_name, unit, quantity
+                SELECT id, name, code, specification, supplier_id, supplier_name, unit, quantity,
+                       COALESCE((SELECT MAX(m.id) FROM inventory_movements m WHERE m.item_id = inventory_items.id), 0) AS snapshot_movement_id
                 FROM inventory_items {where} ORDER BY name ASC, code ASC
                 """,
                 params,
@@ -335,7 +340,8 @@ class InventoryCountStore:
                 INSERT INTO inventory_count_items (
                     count_id, item_id, item_name, item_code, item_specification,
                     supplier_id, supplier_name, item_unit, snapshot_quantity, snapshot_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    , snapshot_movement_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -349,6 +355,7 @@ class InventoryCountStore:
                         row["unit"],
                         row["quantity"],
                         now,
+                        row["snapshot_movement_id"],
                     )
                     for row in items
                 ],
@@ -364,6 +371,252 @@ class InventoryCountStore:
         record = self.get_count(count_id)
         if record is None:
             raise RuntimeError("盘点单读取失败")
+        return record
+
+    def save_entries(
+        self,
+        count_id: int,
+        version: int,
+        operator_user_id: int,
+        operator_name: str,
+        entries: list,
+    ) -> InventoryCountRecord:
+        if not entries:
+            raise ValueError("请填写盘点明细")
+        now = self._now()
+        with self._connect() as conn:
+            count = self._lock_count(conn, count_id)
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] not in ("盘点中", "已退回"):
+                raise ValueError("当前状态不能录入盘点数量")
+            self._require_version(count, version)
+            known = {
+                int(row["item_id"]): row
+                for row in conn.execute("SELECT id, item_id FROM inventory_count_items WHERE count_id = ?", (count_id,)).fetchall()
+            }
+            seen: set[int] = set()
+            for entry in entries:
+                entry.validate_required()
+                if entry.item_id in seen:
+                    raise ValueError("盘点明细包含重复物料")
+                seen.add(entry.item_id)
+                if entry.item_id not in known:
+                    raise ValueError("盘点物料不在本盘点单范围内")
+                movement = conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) AS id FROM inventory_movements WHERE item_id = ?",
+                    (entry.item_id,),
+                ).fetchone()
+                counted_movement_id = int(movement["id"] if movement else 0)
+                conn.execute(
+                    """
+                    UPDATE inventory_count_items
+                    SET actual_quantity = ?, counted_at = ?, counted_movement_id = ?,
+                        counted_by_user_id = ?, counted_by_name = ?, is_uncounted = ?,
+                        uncounted_reason = ?, count_note = ?,
+                        book_quantity_at_count = '', difference_quantity = ''
+                    WHERE count_id = ? AND item_id = ?
+                    """,
+                    (
+                        entry.actual_quantity,
+                        now,
+                        counted_movement_id,
+                        operator_user_id,
+                        operator_name,
+                        1 if entry.is_uncounted else 0,
+                        entry.uncounted_reason,
+                        entry.count_note,
+                        count_id,
+                        entry.item_id,
+                    ),
+                )
+            result = conn.execute(
+                "UPDATE inventory_counts SET version = version + 1 WHERE id = ? AND version = ?",
+                (count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            conn.commit()
+        return self._require_count(count_id)
+
+    def submit_count(
+        self,
+        count_id: int,
+        version: int,
+        operator_user_id: int,
+        operator_name: str,
+    ) -> InventoryCountRecord:
+        now = self._now()
+        with self._connect() as conn:
+            count = self._lock_count(conn, count_id)
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] not in ("盘点中", "已退回"):
+                raise ValueError("当前状态不能提交审核")
+            self._require_version(count, version)
+            items = conn.execute("SELECT * FROM inventory_count_items WHERE count_id = ? ORDER BY id", (count_id,)).fetchall()
+            if not items or any(bool(row["is_uncounted"]) or row["actual_quantity"] == "" for row in items):
+                raise ValueError("仍有未完成盘点的物料，不能提交审核")
+            for row in items:
+                movements = conn.execute(
+                    """
+                    SELECT change_quantity FROM inventory_movements
+                    WHERE item_id = ? AND id > ? AND id <= ?
+                    """,
+                    (row["item_id"], row["snapshot_movement_id"], row["counted_movement_id"]),
+                ).fetchall()
+                period_change = sum((Decimal(str(item["change_quantity"])) for item in movements), Decimal("0"))
+                book_quantity = Decimal(str(row["snapshot_quantity"])) + period_change
+                difference = Decimal(str(row["actual_quantity"])) - book_quantity
+                conn.execute(
+                    "UPDATE inventory_count_items SET book_quantity_at_count = ?, difference_quantity = ? WHERE id = ?",
+                    (self._format_decimal(book_quantity), self._format_decimal(difference), row["id"]),
+                )
+            from_status = count["status"]
+            result = conn.execute(
+                """
+                UPDATE inventory_counts SET status = '待审核', submitted_at = ?, version = version + 1
+                WHERE id = ? AND version = ?
+                """,
+                (now, count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            self._insert_event(conn, count_id, "提交审核", from_status, "待审核", operator_user_id, operator_name, "")
+            conn.commit()
+        return self._require_count(count_id)
+
+    def return_count(
+        self,
+        count_id: int,
+        version: int,
+        reviewer_user_id: int,
+        reviewer_name: str,
+        reason: str,
+    ) -> InventoryCountRecord:
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("请填写退回原因")
+        with self._connect() as conn:
+            count = self._lock_count(conn, count_id)
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] != "待审核":
+                raise ValueError("只有待审核盘点单可以退回")
+            self._require_version(count, version)
+            result = conn.execute(
+                "UPDATE inventory_counts SET status = '已退回', review_note = ?, version = version + 1 WHERE id = ? AND version = ?",
+                (reason, count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            self._insert_event(conn, count_id, "退回重盘", "待审核", "已退回", reviewer_user_id, reviewer_name, reason)
+            conn.commit()
+        return self._require_count(count_id)
+
+    def approve_count(
+        self,
+        count_id: int,
+        version: int,
+        reviewer_user_id: int,
+        reviewer_name: str,
+        note: str,
+    ) -> InventoryCountRecord:
+        now = self._now()
+        with self._connect() as conn:
+            count = self._lock_count(conn, count_id)
+            if count is None:
+                raise ValueError("盘点单不存在")
+            if count["status"] == "已完成":
+                return self._row_to_count(conn, count, include_detail=True)
+            if count["status"] != "待审核":
+                raise ValueError("只有待审核盘点单可以审核")
+            self._require_version(count, version)
+            counters = {
+                int(row["counted_by_user_id"])
+                for row in conn.execute(
+                    "SELECT DISTINCT counted_by_user_id FROM inventory_count_items WHERE count_id = ? AND counted_by_user_id IS NOT NULL",
+                    (count_id,),
+                ).fetchall()
+            }
+            if reviewer_user_id in counters:
+                raise ValueError("审核人不能是盘点录入人")
+            items = conn.execute("SELECT * FROM inventory_count_items WHERE count_id = ? ORDER BY id", (count_id,)).fetchall()
+            for row in items:
+                difference = Decimal(str(row["difference_quantity"] or "0"))
+                if difference == 0:
+                    continue
+                item = conn.execute(
+                    f"SELECT * FROM inventory_items WHERE id = ?{' FOR UPDATE' if self.database.backend == 'mysql' else ''}",
+                    (row["item_id"],),
+                ).fetchone()
+                if item is None:
+                    raise ValueError("盘点物料不存在")
+                before = Decimal(str(item["quantity"]))
+                after = before + difference
+                if after < 0:
+                    raise ValueError(f"物料{row['item_code']}应用盘点差异后库存不能为负数")
+                conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (self._format_decimal(after), row["item_id"]))
+                movement_type = "入库" if difference > 0 else "出库"
+                business_type = "盘盈" if difference > 0 else "盘亏"
+                cursor = conn.execute(
+                    """
+                    INSERT INTO inventory_movements (
+                        movement_no, movement_type, business_type, source_type, source_id,
+                        item_id, item_name, item_code, item_specification, item_unit,
+                        quantity, change_quantity, before_quantity, after_quantity,
+                        business_date, operator, remark, created_at
+                    ) VALUES ('', ?, ?, 'inventory_count_item', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        movement_type,
+                        business_type,
+                        row["id"],
+                        row["item_id"],
+                        row["item_name"],
+                        row["item_code"],
+                        row["item_specification"],
+                        row["item_unit"],
+                        self._format_decimal(abs(difference)),
+                        self._format_decimal(difference),
+                        self._format_decimal(before),
+                        self._format_decimal(after),
+                        now[:10],
+                        reviewer_name,
+                        f"盘点单{count['count_no']}审核调整",
+                        now,
+                    ),
+                )
+                movement_id = int(cursor.lastrowid)
+                conn.execute("UPDATE inventory_movements SET movement_no = ? WHERE id = ?", (f"IM{movement_id:08d}", movement_id))
+            result = conn.execute(
+                """
+                UPDATE inventory_counts
+                SET status = '已完成', reviewer_user_id = ?, reviewer_name = ?, reviewed_at = ?,
+                    review_note = ?, version = version + 1
+                WHERE id = ? AND version = ?
+                """,
+                (reviewer_user_id, reviewer_name, now, note.strip(), count_id, version),
+            )
+            if result.rowcount != 1:
+                raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+            self._insert_event(conn, count_id, "审核通过", "待审核", "已完成", reviewer_user_id, reviewer_name, note.strip())
+            conn.commit()
+        return self._require_count(count_id)
+
+    def _lock_count(self, conn, count_id: int):
+        suffix = " FOR UPDATE" if self.database.backend == "mysql" else ""
+        return conn.execute(f"SELECT * FROM inventory_counts WHERE id = ?{suffix}", (count_id,)).fetchone()
+
+    @staticmethod
+    def _require_version(count, version: int) -> None:
+        if int(count["version"]) != int(version):
+            raise ValueError("盘点单已被其他用户更新，请刷新后重试")
+
+    def _require_count(self, count_id: int) -> InventoryCountRecord:
+        record = self.get_count(count_id)
+        if record is None:
+            raise ValueError("盘点单不存在")
         return record
 
     def _row_to_count(self, conn, row, include_detail: bool) -> InventoryCountRecord:

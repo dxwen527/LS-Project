@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from backend.app.features.production.count_models import InventoryCountDraft, InventoryCountEntry
 from backend.app.features.production.count_storage import InventoryCountStore, MYSQL_COUNT_SCHEMA
-from backend.app.features.production.models import InventoryItem
+from backend.app.features.production.models import InventoryItem, InventoryMovement
 from backend.app.features.production.storage import InventoryStore
 
 
@@ -136,6 +136,134 @@ class InventoryCountStoreTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "盘点范围内没有物料"):
             self.counts.start_count(created.id, version=1, operator_user_id=7, operator_name="创建人")
+
+
+class InventoryCountLifecycleTest(InventoryCountStoreTest):
+    def start_single_item_count(self, quantity: str = "10"):
+        item = self.create_item("LCD", "LCD-COUNT-001", quantity)
+        created = self.counts.create_count(
+            InventoryCountDraft.from_dict({"title": "生命周期盘点", "mode": "明盘", "assignee_user_id": 8}),
+            creator_user_id=7,
+            creator_name="创建人",
+            assignee_name="盘点人",
+        )
+        return item, self.counts.start_count(created.id, 1, 7, "创建人")
+
+    def test_submit_uses_movement_boundaries_and_review_applies_fixed_difference(self):
+        item, count = self.start_single_item_count()
+        self.inventory.create_inventory_movement(
+            InventoryMovement(movement_type="入库", item_id=item.id, quantity="2", business_date="2026-07-12")
+        )
+        counted = self.counts.save_entries(
+            count.id,
+            version=2,
+            operator_user_id=8,
+            operator_name="盘点人",
+            entries=[InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "11", "count_note": "少1"})],
+        )
+
+        submitted = self.counts.submit_count(count.id, counted.version, operator_user_id=8, operator_name="盘点人")
+
+        self.assertEqual(submitted.status, "待审核")
+        self.assertEqual(submitted.items[0]["book_quantity_at_count"], "12")
+        self.assertEqual(submitted.items[0]["difference_quantity"], "-1")
+        self.inventory.create_inventory_movement(
+            InventoryMovement(movement_type="入库", item_id=item.id, quantity="5", business_date="2026-07-12")
+        )
+
+        approved = self.counts.approve_count(count.id, submitted.version, reviewer_user_id=9, reviewer_name="审核人", note="确认差异")
+
+        self.assertEqual(approved.status, "已完成")
+        self.assertEqual(self.inventory.get_item(item.id).quantity, "16")
+        movements = self.inventory.list_inventory_movements()
+        count_movement = next(row for row in movements if row.business_type == "盘亏")
+        self.assertEqual(count_movement.source_type, "inventory_count_item")
+        self.assertEqual(count_movement.change_quantity, "-1")
+
+    def test_submit_rejects_uncounted_items_and_version_conflicts(self):
+        item, count = self.start_single_item_count()
+        saved = self.counts.save_entries(
+            count.id,
+            2,
+            8,
+            "盘点人",
+            [InventoryCountEntry.from_dict({"item_id": item.id, "is_uncounted": True, "uncounted_reason": "暂未找到"})],
+        )
+
+        with self.assertRaisesRegex(ValueError, "仍有未完成盘点的物料"):
+            self.counts.submit_count(count.id, saved.version, 8, "盘点人")
+        with self.assertRaisesRegex(ValueError, "盘点单已被其他用户更新"):
+            self.counts.save_entries(
+                count.id,
+                2,
+                8,
+                "盘点人",
+                [InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "10"})],
+            )
+
+    def test_reviewer_must_not_be_any_counter_and_return_requires_reason(self):
+        item, count = self.start_single_item_count()
+        saved = self.counts.save_entries(
+            count.id,
+            2,
+            8,
+            "盘点人",
+            [InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "10"})],
+        )
+        submitted = self.counts.submit_count(count.id, saved.version, 8, "盘点人")
+
+        with self.assertRaisesRegex(ValueError, "审核人不能是盘点录入人"):
+            self.counts.approve_count(count.id, submitted.version, 8, "盘点人", "")
+        with self.assertRaisesRegex(ValueError, "请填写退回原因"):
+            self.counts.return_count(count.id, submitted.version, 9, "审核人", "")
+
+        returned = self.counts.return_count(count.id, submitted.version, 9, "审核人", "数量需复核")
+        self.assertEqual(returned.status, "已退回")
+        self.assertEqual(returned.events[-1]["note"], "数量需复核")
+
+    def test_duplicate_approval_is_idempotent(self):
+        item, count = self.start_single_item_count()
+        saved = self.counts.save_entries(
+            count.id,
+            2,
+            8,
+            "盘点人",
+            [InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "11"})],
+        )
+        submitted = self.counts.submit_count(count.id, saved.version, 8, "盘点人")
+
+        first = self.counts.approve_count(count.id, submitted.version, 9, "审核人", "确认")
+        second = self.counts.approve_count(count.id, submitted.version, 9, "审核人", "确认")
+
+        self.assertEqual((first.status, second.status), ("已完成", "已完成"))
+        adjustments = [row for row in self.inventory.list_inventory_movements() if row.source_type == "inventory_count_item"]
+        self.assertEqual(len(adjustments), 1)
+
+    def test_unfinished_count_prevents_item_deletion(self):
+        item, _ = self.start_single_item_count()
+
+        with self.assertRaisesRegex(ValueError, "物料存在未完成盘点单，不能删除"):
+            self.inventory.delete_item(item.id)
+
+    def test_failed_review_rolls_back_status_stock_and_movements(self):
+        item, count = self.start_single_item_count("1")
+        saved = self.counts.save_entries(
+            count.id,
+            2,
+            8,
+            "盘点人",
+            [InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "0"})],
+        )
+        submitted = self.counts.submit_count(count.id, saved.version, 8, "盘点人")
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE inventory_items SET quantity = '0' WHERE id = ?", (item.id,))
+
+        with self.assertRaisesRegex(ValueError, "应用盘点差异后库存不能为负数"):
+            self.counts.approve_count(count.id, submitted.version, 9, "审核人", "确认")
+
+        self.assertEqual(self.counts.get_count(count.id).status, "待审核")
+        self.assertEqual(self.inventory.get_item(item.id).quantity, "0")
+        self.assertFalse(any(row.source_type == "inventory_count_item" for row in self.inventory.list_inventory_movements()))
 
 
 if __name__ == "__main__":

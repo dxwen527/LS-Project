@@ -205,6 +205,18 @@ class InventoryStore:
 
     def delete_item(self, item_id: int) -> bool:
         with self._connect() as conn:
+            if self._table_exists(conn, "inventory_count_items"):
+                pending = conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM inventory_count_items ci
+                    JOIN inventory_counts c ON c.id = ci.count_id
+                    WHERE ci.item_id = ? AND c.status IN ('草稿', '盘点中', '已退回', '待审核')
+                    """,
+                    (item_id,),
+                ).fetchone()
+                if int(pending["count"] if pending else 0) > 0:
+                    raise ValueError("物料存在未完成盘点单，不能删除")
             result = conn.execute("DELETE FROM inventory_items WHERE id = ?", (item_id,))
             conn.commit()
         return result.rowcount == 1
@@ -693,6 +705,19 @@ class InventoryStore:
             return True
         return any(row["name"] == "category" for row in conn.execute("PRAGMA table_info(inventory_items)").fetchall())
 
+    def _table_exists(self, conn: sqlite3.Connection, table_name: str) -> bool:
+        if self.database.backend == "mysql":
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = ?
+                """,
+                (table_name,),
+            ).fetchone()
+            return int(row["count"] if row else 0) > 0
+        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)).fetchone()
+        return row is not None
+
     def _ensure_bom_component_columns(self, conn: sqlite3.Connection) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(bom_components)").fetchall()}
         if "parent_item_id" not in columns:
@@ -740,6 +765,18 @@ class InventoryStore:
             ).fetchone()
             if int(row["count"] if row else 0) == 0:
                 conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+        index_row = conn.execute(
+            """
+            SELECT COUNT(*) AS count FROM information_schema.statistics
+            WHERE table_schema = ? AND table_name = 'inventory_movements'
+              AND index_name = 'uq_inventory_movements_count_source'
+            """,
+            (database_name,),
+        ).fetchone()
+        if int(index_row["count"] if index_row else 0) == 0:
+            conn.execute(
+                "CREATE UNIQUE INDEX uq_inventory_movements_count_source ON inventory_movements (source_type, source_id)"
+            )
 
     def _ensure_sqlite_inventory_movement_columns(self, conn: sqlite3.Connection) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_movements)").fetchall()}
@@ -750,6 +787,13 @@ class InventoryStore:
         ):
             if column not in columns:
                 conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_inventory_movements_count_source
+            ON inventory_movements(source_type, source_id)
+            WHERE source_id IS NOT NULL
+            """
+        )
 
     def _get_item_row(self, conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
         return conn.execute(
