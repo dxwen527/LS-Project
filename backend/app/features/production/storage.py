@@ -4,6 +4,7 @@ import sqlite3
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
 from .models import BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
@@ -34,11 +35,44 @@ class InventoryStore:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
+    @staticmethod
+    def legacy_supplier_ids(suppliers: list[dict[str, Any]]) -> dict[str, int | None]:
+        grouped: dict[str, list[int]] = {}
+        for supplier in suppliers:
+            name = str(supplier.get("company_name", ""))
+            supplier_id = int(supplier.get("id") or 0)
+            if name and supplier_id:
+                grouped.setdefault(name, []).append(supplier_id)
+        return {name: ids[0] if len(ids) == 1 else None for name, ids in grouped.items()}
+
+    def migrate_mysql_supplier_ids(self, suppliers: list[dict[str, Any]]) -> None:
+        if self.database.backend != "mysql":
+            return
+        with self._connect() as conn:
+            database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+            database_name = database_row["database_name"] if database_row else ""
+            has_sample_name = self._mysql_column_exists(conn, database_name, "sample_materials", "supplier")
+            has_sample_id = self._mysql_column_exists(conn, database_name, "sample_materials", "supplier_id")
+            if not has_sample_id:
+                conn.execute("ALTER TABLE sample_materials ADD COLUMN supplier_id BIGINT UNSIGNED NULL AFTER supplier_part_number")
+            if has_sample_name:
+                conn.execute("UPDATE sample_materials SET supplier_id = NULL")
+                for supplier_name, supplier_id in self.legacy_supplier_ids(suppliers).items():
+                    if supplier_id is not None:
+                        conn.execute(
+                            "UPDATE sample_materials SET supplier_id = ? WHERE supplier = ?",
+                            (supplier_id, supplier_name),
+                        )
+                conn.execute("ALTER TABLE sample_materials DROP COLUMN supplier")
+            if self._mysql_column_exists(conn, database_name, "inventory_items", "supplier_name"):
+                conn.execute("ALTER TABLE inventory_items DROP COLUMN supplier_name")
+            conn.commit()
+
     def list_items(self) -> list[InventoryItem]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 ORDER BY id DESC
                 """
@@ -59,8 +93,8 @@ class InventoryStore:
                     cursor = conn.execute(
                         """
                         INSERT INTO inventory_items (
-                            category, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            category, name, code, specification, supplier_id, unit, quantity, remark
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item.name,
@@ -68,7 +102,6 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
                             "0",
                             item.remark,
@@ -78,15 +111,14 @@ class InventoryStore:
                     cursor = conn.execute(
                         """
                         INSERT INTO inventory_items (
-                            name, code, specification, supplier_id, supplier_name, unit, quantity, remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            name, code, specification, supplier_id, unit, quantity, remark
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item.name,
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
                             "0",
                             item.remark,
@@ -117,7 +149,7 @@ class InventoryStore:
             conn.commit()
             row = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 WHERE id = ?
                 """,
@@ -143,7 +175,6 @@ class InventoryStore:
                             code = ?,
                             specification = ?,
                             supplier_id = ?,
-                            supplier_name = ?,
                             unit = ?,
                             remark = ?
                         WHERE id = ?
@@ -154,7 +185,6 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
                             item.remark,
                             item_id,
@@ -168,7 +198,6 @@ class InventoryStore:
                             code = ?,
                             specification = ?,
                             supplier_id = ?,
-                            supplier_name = ?,
                             unit = ?,
                             remark = ?
                         WHERE id = ?
@@ -178,7 +207,6 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
                             item.remark,
                             item_id,
@@ -195,7 +223,7 @@ class InventoryStore:
             conn.commit()
             row = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 WHERE id = ?
                 """,
@@ -515,7 +543,6 @@ class InventoryStore:
                         code VARCHAR(255) NOT NULL,
                         specification VARCHAR(512) NOT NULL DEFAULT '',
                         supplier_id BIGINT UNSIGNED NOT NULL,
-                        supplier_name VARCHAR(255) NOT NULL,
                         unit VARCHAR(64) NOT NULL,
                         quantity VARCHAR(64) NOT NULL,
                         remark VARCHAR(1024) NOT NULL DEFAULT '',
@@ -588,7 +615,7 @@ class InventoryStore:
                         material_name VARCHAR(64) NOT NULL,
                         material_model VARCHAR(255) NOT NULL DEFAULT '',
                         supplier_part_number VARCHAR(255) NOT NULL DEFAULT '',
-                        supplier VARCHAR(255) NOT NULL DEFAULT '',
+                        supplier_id BIGINT UNSIGNED NULL,
                         delivery_status VARCHAR(64) NOT NULL,
                         PRIMARY KEY (id),
                         KEY idx_sample_materials_sample_id (sample_id),
@@ -638,7 +665,6 @@ class InventoryStore:
                     code TEXT NOT NULL UNIQUE,
                     specification TEXT NOT NULL DEFAULT '',
                     supplier_id INTEGER NOT NULL,
-                    supplier_name TEXT NOT NULL,
                     unit TEXT NOT NULL,
                     quantity TEXT NOT NULL,
                     remark TEXT NOT NULL DEFAULT ''
@@ -665,6 +691,30 @@ class InventoryStore:
                     quantity TEXT NOT NULL,
                     loss_rate TEXT NOT NULL DEFAULT '0',
                     remark TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS sample_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sequence TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    customer TEXT NOT NULL,
+                    size TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    customer_required_date TEXT NOT NULL DEFAULT '',
+                    sample_status TEXT NOT NULL DEFAULT '跟进中',
+                    production_note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
+                CREATE TABLE IF NOT EXISTS sample_materials (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sample_id INTEGER NOT NULL REFERENCES sample_records(id) ON DELETE CASCADE,
+                    material_name TEXT NOT NULL,
+                    material_model TEXT NOT NULL DEFAULT '',
+                    supplier_part_number TEXT NOT NULL DEFAULT '',
+                    supplier_id INTEGER,
+                    delivery_status TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS inventory_movements (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -719,6 +769,17 @@ class InventoryStore:
             return int(row["count"] if row else 0) > 0
         row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)).fetchone()
         return row is not None
+
+    def _mysql_column_exists(self, conn, database_name: str, table_name: str, column_name: str) -> bool:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM information_schema.columns
+            WHERE table_schema = ? AND table_name = ? AND column_name = ?
+            """,
+            (database_name, table_name, column_name),
+        ).fetchone()
+        return int(row["count"] if row else 0) > 0
 
     def _ensure_bom_component_columns(self, conn: sqlite3.Connection) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(bom_components)").fetchall()}
@@ -801,7 +862,7 @@ class InventoryStore:
         lock = " FOR UPDATE" if for_update and self.database.backend == "mysql" else ""
         return conn.execute(
             f"""
-            SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+            SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
             FROM inventory_items
             WHERE id = ?
             {lock}
@@ -874,7 +935,7 @@ class InventoryStore:
         conn.executemany(
             """
             INSERT INTO sample_materials (
-                sample_id, material_name, material_model, supplier_part_number, supplier, delivery_status
+                sample_id, material_name, material_model, supplier_part_number, supplier_id, delivery_status
             ) VALUES (?, ?, ?, ?, ?, ?)
             """,
             [
@@ -883,7 +944,7 @@ class InventoryStore:
                     item.material_name,
                     item.material_model,
                     item.supplier_part_number,
-                    item.supplier,
+                    item.supplier_id,
                     item.delivery_status,
                 )
                 for item in materials
@@ -986,7 +1047,7 @@ class InventoryStore:
     def _list_sample_materials(self, conn: sqlite3.Connection, sample_id: int) -> list[SampleMaterial]:
         rows = conn.execute(
             """
-            SELECT id, sample_id, material_name, material_model, supplier_part_number, supplier, delivery_status
+            SELECT id, sample_id, material_name, material_model, supplier_part_number, supplier_id, delivery_status
             FROM sample_materials
             WHERE sample_id = ?
             ORDER BY id ASC
@@ -1000,7 +1061,8 @@ class InventoryStore:
                 material_name=row["material_name"],
                 material_model=row["material_model"],
                 supplier_part_number=row["supplier_part_number"],
-                supplier=row["supplier"],
+                supplier_id=row["supplier_id"],
+                supplier_name="",
                 delivery_status=row["delivery_status"],
             )
             for row in rows
@@ -1105,7 +1167,7 @@ class InventoryStore:
             code=row["code"],
             specification=row["specification"],
             supplier_id=row["supplier_id"],
-            supplier_name=row["supplier_name"],
+            supplier_name="",
             unit=row["unit"],
             quantity=row["quantity"],
             remark=row["remark"],

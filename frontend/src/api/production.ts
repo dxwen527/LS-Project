@@ -85,7 +85,8 @@ export interface SampleMaterial {
   material_name: string;
   material_model: string;
   supplier_part_number: string;
-  supplier: string;
+  supplier_id: number | null;
+  supplier_name: string;
   delivery_status: SampleDeliveryStatus;
 }
 
@@ -107,7 +108,10 @@ export interface SampleRecord {
   updated_at: string;
 }
 
-export type SamplePayload = Omit<SampleRecord, 'id' | 'sequence' | 'completion_status' | 'created_at' | 'updated_at'>;
+export type SampleMaterialPayload = Omit<SampleMaterial, 'id' | 'sample_id' | 'supplier_name'>;
+export type SamplePayload = Omit<SampleRecord, 'id' | 'sequence' | 'materials' | 'completion_status' | 'created_at' | 'updated_at'> & {
+  materials: SampleMaterialPayload[];
+};
 
 export interface InventoryMovement {
   id: number;

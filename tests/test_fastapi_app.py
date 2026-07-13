@@ -1,5 +1,6 @@
 import unittest
 import os
+import sqlite3
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -791,7 +792,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(deleted.json(), {"ok": True})
             self.assertEqual(client.get("/api/reconciliation/suppliers").json()["items"], [])
 
-    def test_inventory_management_crud_persists_supplier_name_and_unique_code(self):
+    def test_inventory_management_crud_persists_supplier_id_and_resolves_current_name(self):
         with TemporaryDirectory() as tmpdir:
             suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
             inventory_db = Path(tmpdir) / "inventory.sqlite3"
@@ -859,6 +860,28 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(listed.status_code, 200)
             self.assertEqual([row["code"] for row in listed.json()["items"]], ["INV-LCM-001"])
 
+            client.patch(
+                f"/api/reconciliation/suppliers/{supplier['id']}",
+                json={
+                    "company_name": "改名后的供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳市宝安区",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            )
+            renamed = client.get("/api/production/inventory-items").json()["items"][0]
+            self.assertEqual(renamed["supplier_name"], "改名后的供应商")
+            with sqlite3.connect(inventory_db) as conn:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(inventory_items)")}
+                stored_supplier_id = conn.execute(
+                    "SELECT supplier_id FROM inventory_items WHERE id = ?", (item["id"],)
+                ).fetchone()[0]
+            self.assertNotIn("supplier_name", columns)
+            self.assertEqual(stored_supplier_id, supplier["id"])
+
             updated = client.patch(
                 f"/api/production/inventory-items/{item['id']}",
                 json={
@@ -881,6 +904,92 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(deleted.status_code, 200)
             self.assertEqual(deleted.json(), {"ok": True})
             self.assertEqual(client.get("/api/production/inventory-items").json()["items"], [])
+
+    def test_sample_suppliers_store_ids_and_validate_associations(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "样品供应商",
+                    "contact_name": "李四",
+                    "phone": "13900000000",
+                    "address": "深圳",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+            payload = {
+                "start_date": "2026-07-13",
+                "customer": "测试客户",
+                "size": "4.3",
+                "model": "SAMPLE-001",
+                "category": "LCM",
+                "quantity": "2",
+                "customer_required_date": "2026-07-20",
+                "sample_status": "跟进中",
+                "production_note": "",
+                "materials": [
+                    {
+                        "material_name": "LCD",
+                        "material_model": "LCD-001",
+                        "supplier_part_number": "P-001",
+                        "supplier_id": supplier["id"],
+                        "supplier_name": "客户端伪造名称",
+                        "delivery_status": "跟进中",
+                    },
+                    {
+                        "material_name": "盖板",
+                        "material_model": "",
+                        "supplier_part_number": "",
+                        "supplier_id": None,
+                        "delivery_status": "已完成",
+                    },
+                ],
+            }
+
+            created = client.post("/api/production/samples", json=payload)
+            self.assertEqual(created.status_code, 200)
+            materials = created.json()["sample"]["materials"]
+            self.assertEqual(materials[0]["supplier_name"], "样品供应商")
+            self.assertIsNone(materials[1]["supplier_id"])
+            with sqlite3.connect(inventory_db) as conn:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(sample_materials)")}
+                stored = conn.execute(
+                    "SELECT supplier_id FROM sample_materials ORDER BY id"
+                ).fetchall()
+            self.assertNotIn("supplier", columns)
+            self.assertEqual(stored, [(supplier["id"],), (None,)])
+
+            client.patch(
+                f"/api/reconciliation/suppliers/{supplier['id']}",
+                json={
+                    "company_name": "样品供应商新名称",
+                    "contact_name": "李四",
+                    "phone": "13900000000",
+                    "address": "深圳",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            )
+            listed = client.get("/api/production/samples").json()["items"]
+            self.assertEqual(listed[0]["materials"][0]["supplier_name"], "样品供应商新名称")
+
+            invalid_payload = {**payload, "model": "SAMPLE-002", "materials": [{**payload["materials"][0], "supplier_id": 999}]}
+            invalid = client.post("/api/production/samples", json=invalid_payload)
+            self.assertEqual(invalid.status_code, 422)
+            self.assertEqual(invalid.json()["detail"], "供应商不存在")
 
     def test_inventory_management_validates_required_fields_quantity_name_unit_and_supplier(self):
         with TemporaryDirectory() as tmpdir:

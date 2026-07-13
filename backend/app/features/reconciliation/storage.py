@@ -68,6 +68,18 @@ class SupplierStore:
             ).fetchone()
         return self._row_to_supplier(row) if row else None
 
+    def names_by_ids(self, supplier_ids: set[int]) -> dict[int, str]:
+        ids = sorted({int(value) for value in supplier_ids if int(value) > 0})
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, company_name FROM suppliers WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        return {int(row["id"]): str(row["company_name"]) for row in rows}
+
     def update_supplier(self, supplier_id: int, supplier: Supplier) -> Supplier | None:
         supplier.validate_required()
         with self._connect() as conn:

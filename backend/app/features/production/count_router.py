@@ -27,8 +27,9 @@ def create_inventory_count_router(
     inventory_database: Path | DatabaseConfig,
     can: Callable[[str], Any],
     list_active_users: Callable[[], list[dict[str, Any]]],
+    supplier_names: Callable[[], dict[int, str]],
 ) -> APIRouter:
-    store = InventoryCountStore(inventory_database)
+    store = InventoryCountStore(inventory_database, supplier_names=supplier_names)
     router = APIRouter(tags=["inventory-count"])
 
     def user_identity(user: dict[str, Any]) -> tuple[int, str]:

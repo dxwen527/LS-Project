@@ -24,9 +24,17 @@ def create_production_router(
 ) -> APIRouter:
     inventory_store = InventoryStore(inventory_db_path)
     supplier_store = SupplierStore(suppliers_db_path)
+    inventory_store.migrate_mysql_supplier_ids([supplier.to_dict() for supplier in supplier_store.list_suppliers()])
     router = APIRouter(prefix="/production", tags=["production"])
     can = require_permission or (lambda _: lambda: None)
-    router.include_router(create_inventory_count_router(inventory_db_path, can, list_active_users or (lambda: [])))
+    router.include_router(
+        create_inventory_count_router(
+            inventory_db_path,
+            can,
+            list_active_users or (lambda: []),
+            lambda: {supplier.id: supplier.company_name for supplier in supplier_store.list_suppliers() if supplier.id is not None},
+        )
+    )
 
     @router.get("/inventory-names", dependencies=[Depends(can("nav_production_inventory"))])
     def list_inventory_names() -> dict[str, Any]:
@@ -42,7 +50,7 @@ def create_production_router(
 
     @router.get("/inventory-movement-items", dependencies=[Depends(can("nav_production_movements"))])
     def list_inventory_movement_items() -> dict[str, Any]:
-        return {"items": [item.to_dict() for item in inventory_store.list_items()]}
+        return {"items": _inventory_payloads(inventory_store.list_items(), supplier_store)}
 
     @router.get("/sample-material-names", dependencies=[Depends(can("nav_production_samples"))])
     def list_sample_material_names() -> dict[str, Any]:
@@ -62,7 +70,7 @@ def create_production_router(
 
     @router.get("/inventory-items", dependencies=[Depends(can("nav_production_inventory"))])
     def list_inventory_items() -> dict[str, Any]:
-        return {"items": [item.to_dict() for item in inventory_store.list_items()]}
+        return {"items": _inventory_payloads(inventory_store.list_items(), supplier_store)}
 
     @router.get("/boms", dependencies=[Depends(can("nav_production_bom"))])
     def list_boms() -> dict[str, Any]:
@@ -70,7 +78,7 @@ def create_production_router(
 
     @router.get("/samples", dependencies=[Depends(can("nav_production_samples"))])
     def list_samples() -> dict[str, Any]:
-        return {"items": [sample.to_dict() for sample in inventory_store.list_samples()]}
+        return {"items": _sample_payloads(inventory_store.list_samples(), supplier_store)}
 
     @router.get("/inventory-movements", dependencies=[Depends(can("nav_production_movements"))])
     def list_inventory_movements() -> dict[str, Any]:
@@ -131,10 +139,12 @@ def create_production_router(
     )
     def create_sample(payload: dict = Body(...)) -> dict[str, Any]:
         try:
-            sample = inventory_store.create_sample(SampleRecord.from_dict(payload))
+            draft = SampleRecord.from_dict(payload)
+            _validate_sample_suppliers(draft, supplier_store)
+            sample = inventory_store.create_sample(draft)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"sample": sample.to_dict()}
+        return {"sample": _sample_payloads([sample], supplier_store)[0]}
 
     @router.post(
         "/inventory-movements",
@@ -168,12 +178,14 @@ def create_production_router(
     )
     def update_sample(sample_id: int, payload: dict = Body(...)) -> dict[str, Any]:
         try:
-            sample = inventory_store.update_sample(sample_id, SampleRecord.from_dict(payload))
+            draft = SampleRecord.from_dict(payload)
+            _validate_sample_suppliers(draft, supplier_store)
+            sample = inventory_store.update_sample(sample_id, draft)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if sample is None:
             raise HTTPException(status_code=404, detail="样品登记不存在")
-        return {"sample": sample.to_dict()}
+        return {"sample": _sample_payloads([sample], supplier_store)[0]}
 
     @router.delete(
         "/boms/{bom_id}",
@@ -218,7 +230,7 @@ def create_production_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"item": saved.to_dict()}
+        return {"item": _inventory_payloads([saved], supplier_store)[0]}
 
     @router.patch(
         "/inventory-items/{item_id}",
@@ -237,7 +249,7 @@ def create_production_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if saved is None:
             raise HTTPException(status_code=404, detail="存货不存在")
-        return {"item": saved.to_dict()}
+        return {"item": _inventory_payloads([saved], supplier_store)[0]}
 
     @router.delete(
         "/inventory-items/{item_id}",
@@ -259,6 +271,38 @@ def _item_from_payload(payload: dict[str, Any], supplier_store: SupplierStore) -
         raise HTTPException(status_code=422, detail="供应商不存在")
     item.supplier_name = supplier.company_name
     return item
+
+
+def _inventory_payloads(items: list[InventoryItem], supplier_store: SupplierStore) -> list[dict[str, Any]]:
+    names = supplier_store.names_by_ids({item.supplier_id for item in items})
+    payloads: list[dict[str, Any]] = []
+    for item in items:
+        item.supplier_name = names.get(item.supplier_id, "")
+        payloads.append(item.to_dict())
+    return payloads
+
+
+def _validate_sample_suppliers(sample: SampleRecord, supplier_store: SupplierStore) -> None:
+    supplier_ids = {item.supplier_id for item in sample.materials if item.supplier_id is not None}
+    names = supplier_store.names_by_ids({int(value) for value in supplier_ids})
+    if set(names) != supplier_ids:
+        raise HTTPException(status_code=422, detail="供应商不存在")
+
+
+def _sample_payloads(samples: list[SampleRecord], supplier_store: SupplierStore) -> list[dict[str, Any]]:
+    supplier_ids = {
+        int(material.supplier_id)
+        for sample in samples
+        for material in sample.materials
+        if material.supplier_id is not None
+    }
+    names = supplier_store.names_by_ids(supplier_ids)
+    payloads: list[dict[str, Any]] = []
+    for sample in samples:
+        for material in sample.materials:
+            material.supplier_name = names.get(int(material.supplier_id), "") if material.supplier_id is not None else ""
+        payloads.append(sample.to_dict())
+    return payloads
 
 
 def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], quantity: str) -> bytes:

@@ -113,8 +113,8 @@
           </el-table-column>
           <el-table-column label="供应商" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">
-              <el-select v-model="row.supplier" filterable allow-create default-first-option placeholder="供应商" style="width:100%">
-                <el-option v-for="supplier in suppliers" :key="supplier.id" :label="supplier.company_name" :value="supplier.company_name" />
+              <el-select v-model="row.supplier_id" clearable filterable placeholder="供应商" style="width:100%">
+                <el-option v-for="supplier in suppliers" :key="supplier.id" :label="supplier.company_name" :value="supplier.id" />
               </el-select>
             </template>
           </el-table-column>
@@ -165,7 +165,7 @@ const pageSize = 12;
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
-const form = reactive<SamplePayload & { id: number }>({
+const form = reactive<Omit<SamplePayload, 'materials'> & { id: number; materials: SampleMaterial[] }>({
   id: 0,
   start_date: '',
   customer: '',
@@ -189,7 +189,7 @@ const filtered = computed(() => {
     if (statusFilter.value === '已到齐' && sample.completion_status !== '已到齐') return false;
     if (statusFilter.value === '跟进中物料' && !sample.materials.some((item) => item.delivery_status === '跟进中')) return false;
     if (!keyword) return true;
-    const materialText = sample.materials.map((item) => `${item.material_name} ${item.material_model} ${item.supplier_part_number} ${item.supplier}`).join(' ');
+    const materialText = sample.materials.map((item) => `${item.material_name} ${item.material_model} ${item.supplier_part_number} ${item.supplier_name}`).join(' ');
     return `${sample.customer} ${sample.model} ${sample.category} ${sample.production_note} ${materialText}`.toLowerCase().includes(keyword);
   });
 });
@@ -198,7 +198,14 @@ const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSiz
 watch([query, statusFilter], () => { page.value = 1; });
 
 function emptyMaterial(): SampleMaterial {
-  return { material_name: materialNames.value[0] || 'LCD', material_model: '', supplier_part_number: '', supplier: '', delivery_status: '跟进中' };
+  return {
+    material_name: materialNames.value[0] || 'LCD',
+    material_model: '',
+    supplier_part_number: '',
+    supplier_id: null,
+    supplier_name: '',
+    delivery_status: '跟进中'
+  };
 }
 
 function resetForm(): void {
@@ -228,7 +235,13 @@ function payloadFromForm(): SamplePayload {
     customer_required_date: form.customer_required_date,
     sample_status: form.sample_status,
     production_note: form.production_note,
-    materials: form.materials.map((item) => ({ ...item }))
+    materials: form.materials.map((item) => ({
+      material_name: item.material_name,
+      material_model: item.material_model,
+      supplier_part_number: item.supplier_part_number,
+      supplier_id: item.supplier_id,
+      delivery_status: item.delivery_status
+    }))
   };
 }
 

@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from backend.app.features.contracts.models import GeneratedFiles, OrderHeader, OrderRecord
@@ -10,6 +12,118 @@ from backend.app.features.production.storage import InventoryStore
 
 
 class OrderStoreTest(unittest.TestCase):
+    def test_legacy_supplier_mapping_requires_one_exact_match(self):
+        mapping = InventoryStore.legacy_supplier_ids(
+            [
+                {"id": 1, "company_name": "甲公司"},
+                {"id": 2, "company_name": "重名公司"},
+                {"id": 3, "company_name": "重名公司"},
+            ]
+        )
+
+        self.assertEqual(mapping["甲公司"], 1)
+        self.assertIsNone(mapping["重名公司"])
+        self.assertNotIn("未知公司", mapping)
+
+    def test_mysql_supplier_migration_is_idempotent(self):
+        class Result:
+            def __init__(self, row=None):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class FakeConnection:
+            def __init__(self):
+                self.columns = {
+                    ("sample_materials", "supplier"),
+                    ("inventory_items", "supplier_name"),
+                }
+                self.updates = []
+                self.ddl = []
+
+            def execute(self, sql, params=()):
+                compact = " ".join(sql.split())
+                if compact.startswith("SELECT DATABASE()"):
+                    return Result({"database_name": "test_db"})
+                if "information_schema.columns" in compact:
+                    return Result({"count": int((params[1], params[2]) in self.columns)})
+                if compact.startswith("ALTER TABLE sample_materials ADD COLUMN supplier_id"):
+                    self.columns.add(("sample_materials", "supplier_id"))
+                    self.ddl.append(compact)
+                elif compact.startswith("ALTER TABLE sample_materials DROP COLUMN supplier"):
+                    self.columns.remove(("sample_materials", "supplier"))
+                    self.ddl.append(compact)
+                elif compact.startswith("ALTER TABLE inventory_items DROP COLUMN supplier_name"):
+                    self.columns.remove(("inventory_items", "supplier_name"))
+                    self.ddl.append(compact)
+                elif compact.startswith("UPDATE sample_materials"):
+                    self.updates.append((compact, tuple(params)))
+                return Result()
+
+            def commit(self):
+                pass
+
+        connection = FakeConnection()
+        store = InventoryStore.__new__(InventoryStore)
+        store.database = DatabaseConfig(backend="mysql", mysql={})
+
+        @contextmanager
+        def connect():
+            yield connection
+
+        store._connect = connect
+        suppliers = [
+            {"id": 1, "company_name": "甲公司"},
+            {"id": 2, "company_name": "重名公司"},
+            {"id": 3, "company_name": "重名公司"},
+        ]
+
+        store.migrate_mysql_supplier_ids(suppliers)
+        first_ddl = list(connection.ddl)
+        store.migrate_mysql_supplier_ids(suppliers)
+
+        self.assertEqual(len(first_ddl), 3)
+        self.assertEqual(connection.ddl, first_ddl)
+        self.assertTrue(any(params == (1, "甲公司") for _, params in connection.updates))
+        self.assertFalse(any(params[-1:] == ("重名公司",) for _, params in connection.updates if params))
+
+    def test_sample_material_uses_nullable_supplier_id(self):
+        sample = SampleRecord.from_dict(
+            {
+                "start_date": "2026-07-13",
+                "customer": "客户",
+                "model": "M1",
+                "category": "LCM",
+                "quantity": "1",
+                "materials": [
+                    {
+                        "material_name": "LCD",
+                        "material_model": "LCD-1",
+                        "supplier_part_number": "P-1",
+                        "supplier_id": None,
+                        "supplier_name": "客户端伪造名称",
+                        "delivery_status": "跟进中",
+                    }
+                ],
+            }
+        )
+
+        self.assertIsNone(sample.materials[0].supplier_id)
+        self.assertEqual(sample.materials[0].supplier_name, "")
+
+    def test_fresh_production_schema_persists_only_supplier_ids(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "inventory.sqlite3"
+            InventoryStore(path)
+            with sqlite3.connect(path) as conn:
+                inventory_columns = {row[1] for row in conn.execute("PRAGMA table_info(inventory_items)")}
+                sample_columns = {row[1] for row in conn.execute("PRAGMA table_info(sample_materials)")}
+
+        self.assertNotIn("supplier_name", inventory_columns)
+        self.assertIn("supplier_id", sample_columns)
+        self.assertNotIn("supplier", sample_columns)
+
     def test_saves_and_lists_order_history(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = OrderStore(Path(tmpdir) / "orders.sqlite3")

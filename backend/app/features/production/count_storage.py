@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
 from .count_models import InventoryCountDraft, InventoryCountRecord
@@ -167,9 +167,14 @@ CREATE INDEX IF NOT EXISTS idx_inventory_count_events_count_id ON inventory_coun
 
 
 class InventoryCountStore:
-    def __init__(self, db_path: str | Path | DatabaseConfig):
+    def __init__(
+        self,
+        db_path: str | Path | DatabaseConfig,
+        supplier_names: Callable[[], dict[int, str]] | None = None,
+    ):
         self.database = normalize_database_config(db_path)
         self.db_path = self.database.sqlite_path
+        self._supplier_names = supplier_names or (lambda: {})
         if self.database.backend == "sqlite" and self.db_path is not None:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
@@ -183,6 +188,7 @@ class InventoryCountStore:
     ) -> dict[str, Any]:
         categories = categories or []
         supplier_ids = supplier_ids or []
+        supplier_names = self._supplier_names()
         with self._connect() as conn:
             all_rows = conn.execute("SELECT unit, quantity FROM inventory_items").fetchall()
             totals: dict[str, Decimal] = {}
@@ -204,8 +210,16 @@ class InventoryCountStore:
                 raise ValueError("库存状态筛选不在允许范围内")
             if keyword.strip():
                 value = f"%{keyword.strip()}%"
-                conditions.append("(i.name LIKE ? OR i.code LIKE ? OR i.specification LIKE ? OR i.supplier_name LIKE ?)")
-                params.extend([value, value, value, value])
+                matching_supplier_ids = [
+                    supplier_id
+                    for supplier_id, name in supplier_names.items()
+                    if keyword.strip().lower() in name.lower()
+                ]
+                supplier_clause = ""
+                if matching_supplier_ids:
+                    supplier_clause = f" OR i.supplier_id IN ({','.join('?' for _ in matching_supplier_ids)})"
+                conditions.append(f"(i.name LIKE ? OR i.code LIKE ? OR i.specification LIKE ?{supplier_clause})")
+                params.extend([value, value, value, *matching_supplier_ids])
             if categories:
                 conditions.append(f"i.name IN ({','.join('?' for _ in categories)})")
                 params.extend(categories)
@@ -215,7 +229,7 @@ class InventoryCountStore:
             where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             rows = conn.execute(
                 f"""
-                SELECT i.id, i.name, i.code, i.specification, i.supplier_id, i.supplier_name,
+                SELECT i.id, i.name, i.code, i.specification, i.supplier_id,
                        i.unit, i.quantity, i.remark,
                        COALESCE((SELECT MAX(m.created_at) FROM inventory_movements m WHERE m.item_id = i.id), '') AS last_movement_at
                 FROM inventory_items i
@@ -227,8 +241,11 @@ class InventoryCountStore:
             pending_row = conn.execute(
                 "SELECT COUNT(*) AS count FROM inventory_counts WHERE status IN ('草稿', '盘点中', '已退回', '待审核')"
             ).fetchone()
+        items = [dict(row) for row in rows]
+        for item in items:
+            item["supplier_name"] = supplier_names.get(int(item["supplier_id"]), "")
         return {
-            "items": [dict(row) for row in rows],
+            "items": items,
             "summary": {
                 "positive_item_count": positive_item_count,
                 "totals_by_unit": {unit: self._format_decimal(value) for unit, value in sorted(totals.items())},
@@ -237,14 +254,18 @@ class InventoryCountStore:
         }
 
     def filter_options(self) -> dict[str, Any]:
+        supplier_names = self._supplier_names()
         with self._connect() as conn:
             categories = [row["name"] for row in conn.execute("SELECT DISTINCT name FROM inventory_items ORDER BY name").fetchall()]
-            suppliers = [
-                {"id": int(row["supplier_id"]), "company_name": row["supplier_name"]}
-                for row in conn.execute(
-                    "SELECT supplier_id, MAX(supplier_name) AS supplier_name FROM inventory_items GROUP BY supplier_id ORDER BY supplier_name"
-                ).fetchall()
+            supplier_ids = [
+                int(row["supplier_id"])
+                for row in conn.execute("SELECT DISTINCT supplier_id FROM inventory_items ORDER BY supplier_id").fetchall()
             ]
+            suppliers = [
+                {"id": supplier_id, "company_name": supplier_names.get(supplier_id, "")}
+                for supplier_id in supplier_ids
+            ]
+            suppliers.sort(key=lambda item: (item["company_name"], item["id"]))
         return {"categories": categories, "suppliers": suppliers}
 
     def create_count(
@@ -314,6 +335,7 @@ class InventoryCountStore:
         operator_name: str,
     ) -> InventoryCountRecord:
         now = self._now()
+        supplier_names = self._supplier_names()
         with self._connect() as conn:
             lock_suffix = " FOR UPDATE" if self.database.backend == "mysql" else ""
             count = conn.execute(f"SELECT * FROM inventory_counts WHERE id = ?{lock_suffix}", (count_id,)).fetchone()
@@ -335,8 +357,16 @@ class InventoryCountStore:
                 params.extend(supplier_ids)
             if count["keyword"]:
                 value = f"%{count['keyword']}%"
-                conditions.append("(name LIKE ? OR code LIKE ? OR specification LIKE ? OR supplier_name LIKE ?)")
-                params.extend([value, value, value, value])
+                matching_supplier_ids = [
+                    supplier_id
+                    for supplier_id, name in supplier_names.items()
+                    if str(count["keyword"]).lower() in name.lower()
+                ]
+                supplier_clause = ""
+                if matching_supplier_ids:
+                    supplier_clause = f" OR supplier_id IN ({','.join('?' for _ in matching_supplier_ids)})"
+                conditions.append(f"(name LIKE ? OR code LIKE ? OR specification LIKE ?{supplier_clause})")
+                params.extend([value, value, value, *matching_supplier_ids])
             quantity = "CAST(quantity AS DECIMAL(30, 6))" if self.database.backend == "mysql" else "CAST(quantity AS REAL)"
             if count["stock_status"] == "positive":
                 conditions.append(f"{quantity} > 0")
@@ -345,7 +375,7 @@ class InventoryCountStore:
             where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             items = conn.execute(
                 f"""
-                SELECT id, name, code, specification, supplier_id, supplier_name, unit, quantity,
+                SELECT id, name, code, specification, supplier_id, unit, quantity,
                        COALESCE((SELECT MAX(m.id) FROM inventory_movements m WHERE m.item_id = inventory_items.id), 0) AS snapshot_movement_id
                 FROM inventory_items {where} ORDER BY name ASC, code ASC
                 """,
@@ -369,7 +399,7 @@ class InventoryCountStore:
                         row["code"],
                         row["specification"],
                         row["supplier_id"],
-                        row["supplier_name"],
+                        supplier_names.get(int(row["supplier_id"]), ""),
                         row["unit"],
                         row["quantity"],
                         now,

@@ -245,7 +245,8 @@ class SampleMaterial:
     material_name: str
     material_model: str
     supplier_part_number: str
-    supplier: str
+    supplier_id: int | None
+    supplier_name: str
     delivery_status: str
     id: int | None = None
     sample_id: int | None = None
@@ -261,7 +262,8 @@ class SampleMaterial:
             material_name=str(data.get("material_name", "")).strip(),
             material_model=str(data.get("material_model", "")).strip(),
             supplier_part_number=str(data.get("supplier_part_number", "")).strip(),
-            supplier=str(data.get("supplier", "")).strip(),
+            supplier_id=_int_value(data.get("supplier_id")) or None,
+            supplier_name="",
             delivery_status=str(data.get("delivery_status", "跟进中") or "跟进中").strip(),
         )
 

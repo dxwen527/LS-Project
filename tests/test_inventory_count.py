@@ -85,7 +85,10 @@ class InventoryCountStoreTest(unittest.TestCase):
         self.tmpdir = TemporaryDirectory()
         self.db_path = Path(self.tmpdir.name) / "inventory.sqlite3"
         self.inventory = InventoryStore(self.db_path)
-        self.counts = InventoryCountStore(self.db_path)
+        self.counts = InventoryCountStore(
+            self.db_path,
+            supplier_names=lambda: {1: "供应商1", 2: "供应商2"},
+        )
 
     def tearDown(self):
         self.tmpdir.cleanup()
@@ -115,6 +118,17 @@ class InventoryCountStoreTest(unittest.TestCase):
         self.assertEqual(dashboard["summary"]["positive_item_count"], 2)
         self.assertEqual(dashboard["summary"]["totals_by_unit"], {"PCS": "12", "卷": "2.5"})
         self.assertTrue(dashboard["items"][0]["last_movement_at"])
+        self.assertEqual(dashboard["items"][0]["supplier_name"], "供应商1")
+
+    def test_dashboard_keyword_matches_current_supplier_name(self):
+        item = self.create_item("LCD", "LCD-SUPPLIER", "5", supplier_id=2)
+
+        dashboard = self.counts.inventory_dashboard(keyword="供应商2", stock_status="all")
+
+        self.assertEqual([row["id"] for row in dashboard["items"]], [item.id])
+        self.assertEqual(self.counts.filter_options()["suppliers"], [
+            {"id": 2, "company_name": "供应商2"},
+        ])
 
     def test_start_count_freezes_filtered_scope_and_snapshot(self):
         lcd = self.create_item("LCD", "LCD-001", "12", supplier_id=1)
