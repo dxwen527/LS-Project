@@ -1,6 +1,8 @@
 .DS_Store
 .env
 .venv/
+.worktrees/
+.superpowers/
 app_data/
 generated/
 uploads/

@@ -43,7 +43,18 @@ watch(query, () => { page.value = 1; });
 async function load(): Promise<void> { try { error.value = ''; roles.value = (await accountsApi.roles()).items; } catch (exception) { error.value = exception instanceof Error ? exception.message : '角色加载失败'; } }
 function openCreate(): void { Object.assign(form, { id: 0, name: '', is_active: true }); editing.value = true; }
 function openEdit(role: AccountRole): void { Object.assign(form, { id: role.id, name: role.name, is_active: role.is_active }); editing.value = true; }
-async function save(): Promise<void> { try { if (form.id) await accountsApi.updateRole(form.id, { name: form.name, is_active: form.is_active }); else await accountsApi.createRole({ name: form.name, is_active: form.is_active }); editing.value = false; ElMessage.success('角色已保存。'); await load(); } catch (exception) { error.value = exception instanceof Error ? exception.message : '保存失败'; } }
+async function save(): Promise<void> {
+  try {
+    error.value = '';
+    if (form.id) await accountsApi.updateRole(form.id, { name: form.name, is_active: form.is_active });
+    else await accountsApi.createRole({ name: form.name, is_active: form.is_active });
+    editing.value = false;
+    ElMessage.success('角色已保存。');
+    await load();
+  } catch (exception) {
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '保存失败', '保存失败', { type: 'error' });
+  }
+}
 async function remove(role: AccountRole): Promise<void> { try { await ElMessageBox.confirm(`确认删除角色“${role.name}”？`, '删除确认', { type: 'warning' }); await accountsApi.deleteRole(role.id); await load(); } catch (exception) { if (exception instanceof Error) error.value = exception.message; } }
 onMounted(load);
 </script>

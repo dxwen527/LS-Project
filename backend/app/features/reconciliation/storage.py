@@ -3,13 +3,16 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
 from .models import Supplier
 
 
 class SupplierStore:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: str | Path | DatabaseConfig):
+        self.database = normalize_database_config(db_path)
+        self.db_path = self.database.sqlite_path
+        if self.database.backend == "sqlite" and self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def list_suppliers(self) -> list[Supplier]:
@@ -65,6 +68,18 @@ class SupplierStore:
             ).fetchone()
         return self._row_to_supplier(row) if row else None
 
+    def names_by_ids(self, supplier_ids: set[int]) -> dict[int, str]:
+        ids = sorted({int(value) for value in supplier_ids if int(value) > 0})
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, company_name FROM suppliers WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        return {int(row["id"]): str(row["company_name"]) for row in rows}
+
     def update_supplier(self, supplier_id: int, supplier: Supplier) -> Supplier | None:
         supplier.validate_required()
         with self._connect() as conn:
@@ -112,6 +127,25 @@ class SupplierStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            if self.database.backend == "mysql":
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS suppliers (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        company_name VARCHAR(255) NOT NULL,
+                        contact_name VARCHAR(255) NOT NULL,
+                        phone VARCHAR(64) NOT NULL,
+                        address VARCHAR(512) NOT NULL,
+                        tax_number VARCHAR(128) NOT NULL DEFAULT '',
+                        account_number VARCHAR(128) NOT NULL DEFAULT '',
+                        bank_branch VARCHAR(255) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.commit()
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS suppliers (
@@ -130,6 +164,10 @@ class SupplierStore:
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.database.backend == "mysql":
+            return mysql_connection(self.database)  # type: ignore[return-value]
+        if self.db_path is None:
+            raise ValueError("SQLite database path is required")
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn

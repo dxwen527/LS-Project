@@ -11,7 +11,8 @@ export interface InventoryItem {
   remark: string;
 }
 
-export type InventoryItemPayload = Omit<InventoryItem, 'id' | 'created_at' | 'supplier_name'>;
+export type InventoryItemCreatePayload = Omit<InventoryItem, 'id' | 'created_at' | 'supplier_name'>;
+export type InventoryItemUpdatePayload = Omit<InventoryItemCreatePayload, 'quantity'>;
 
 export interface BomItemSummary {
   id: number;
@@ -74,6 +75,72 @@ export interface BomExpansionRow {
   remark: string;
 }
 
+export type SampleDeliveryStatus = '已完成' | '跟进中';
+export type SampleStatus = '跟进中' | '已出样' | '已量产';
+export type InventoryMovementType = '入库' | '出库' | '调整';
+
+export interface SampleMaterial {
+  id?: number;
+  sample_id?: number;
+  material_name: string;
+  material_model: string;
+  supplier_part_number: string;
+  supplier_id: number | null;
+  supplier_name: string;
+  delivery_status: SampleDeliveryStatus;
+}
+
+export interface SampleRecord {
+  id: number;
+  sequence: string;
+  start_date: string;
+  customer: string;
+  size: string;
+  model: string;
+  category: string;
+  quantity: string;
+  customer_required_date: string;
+  sample_status: SampleStatus;
+  production_note: string;
+  materials: SampleMaterial[];
+  completion_status: '已到齐' | '未到齐';
+  created_at: string;
+  updated_at: string;
+}
+
+export type SampleMaterialPayload = Omit<SampleMaterial, 'id' | 'sample_id' | 'supplier_name'>;
+export type SamplePayload = Omit<SampleRecord, 'id' | 'sequence' | 'materials' | 'completion_status' | 'created_at' | 'updated_at'> & {
+  materials: SampleMaterialPayload[];
+};
+
+export interface InventoryMovement {
+  id: number;
+  movement_no: string;
+  movement_type: InventoryMovementType;
+  item_id: number;
+  item_name: string;
+  item_code: string;
+  item_specification: string;
+  item_unit: string;
+  quantity: string;
+  change_quantity: string;
+  before_quantity: string;
+  after_quantity: string;
+  business_date: string;
+  operator: string;
+  remark: string;
+  created_at: string;
+}
+
+export interface InventoryMovementPayload {
+  movement_type: InventoryMovementType;
+  item_id: number;
+  quantity: string;
+  business_date: string;
+  operator: string;
+  remark: string;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...options });
   const payload = await response.json().catch(() => ({}));
@@ -91,9 +158,15 @@ function json(method: string, body?: unknown): RequestInit {
 export const productionApi = {
   names: () => request<{ items: string[] }>('/api/production/inventory-names'),
   units: () => request<{ items: string[] }>('/api/production/inventory-units'),
+  movementTypes: () => request<{ items: InventoryMovementType[] }>('/api/production/inventory-movement-types'),
+  movementItems: () => request<{ items: InventoryItem[] }>('/api/production/inventory-movement-items'),
+  sampleMaterialNames: () => request<{ items: string[] }>('/api/production/sample-material-names'),
+  sampleCategories: () => request<{ items: string[] }>('/api/production/sample-categories'),
+  sampleStatuses: () => request<{ items: SampleDeliveryStatus[] }>('/api/production/sample-statuses'),
+  sampleProductionStatuses: () => request<{ items: SampleStatus[] }>('/api/production/sample-production-statuses'),
   listInventory: () => request<{ items: InventoryItem[] }>('/api/production/inventory-items'),
-  createInventory: (payload: InventoryItemPayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
-  updateInventory: (id: number, payload: InventoryItemPayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
+  createInventory: (payload: InventoryItemCreatePayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
+  updateInventory: (id: number, payload: InventoryItemUpdatePayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
   deleteInventory: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-items/${id}`, { method: 'DELETE' }),
   listBoms: () => request<{ items: BomRecord[] }>('/api/production/boms'),
   getBom: (id: number) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`),
@@ -101,5 +174,12 @@ export const productionApi = {
   updateBom: (id: number, payload: BomPayload) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`, json('PATCH', payload)),
   deleteBom: (id: number) => request<{ ok: boolean }>(`/api/production/boms/${id}`, { method: 'DELETE' }),
   expandBom: (id: number, quantity = '1') => request<{ items: BomExpansionRow[] }>(`/api/production/boms/${id}/expand?quantity=${encodeURIComponent(quantity)}`),
-  downloadBomUrl: (id: number, quantity = '1') => `/api/production/boms/${id}/download?quantity=${encodeURIComponent(quantity)}`
+  downloadBomUrl: (id: number, quantity = '1') => `/api/production/boms/${id}/download?quantity=${encodeURIComponent(quantity)}`,
+  listSamples: () => request<{ items: SampleRecord[] }>('/api/production/samples'),
+  createSample: (payload: SamplePayload) => request<{ sample: SampleRecord }>('/api/production/samples', json('POST', payload)),
+  updateSample: (id: number, payload: SamplePayload) => request<{ sample: SampleRecord }>(`/api/production/samples/${id}`, json('PATCH', payload)),
+  deleteSample: (id: number) => request<{ ok: boolean }>(`/api/production/samples/${id}`, { method: 'DELETE' }),
+  listMovements: () => request<{ items: InventoryMovement[] }>('/api/production/inventory-movements'),
+  createMovement: (payload: InventoryMovementPayload) => request<{ movement: InventoryMovement }>('/api/production/inventory-movements', json('POST', payload)),
+  deleteMovement: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-movements/${id}`, { method: 'DELETE' })
 };

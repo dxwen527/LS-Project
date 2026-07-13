@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-from .models import BomComponent, BomRecord, InventoryItem
+from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
+from .models import BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
 
 
 class DuplicateInventoryCodeError(ValueError):
@@ -25,16 +28,51 @@ ALLOWED_COMPONENTS = {
 
 
 class InventoryStore:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: str | Path | DatabaseConfig):
+        self.database = normalize_database_config(db_path)
+        self.db_path = self.database.sqlite_path
+        if self.database.backend == "sqlite" and self.db_path is not None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+
+    @staticmethod
+    def legacy_supplier_ids(suppliers: list[dict[str, Any]]) -> dict[str, int | None]:
+        grouped: dict[str, list[int]] = {}
+        for supplier in suppliers:
+            name = str(supplier.get("company_name", ""))
+            supplier_id = int(supplier.get("id") or 0)
+            if name and supplier_id:
+                grouped.setdefault(name, []).append(supplier_id)
+        return {name: ids[0] if len(ids) == 1 else None for name, ids in grouped.items()}
+
+    def migrate_mysql_supplier_ids(self, suppliers: list[dict[str, Any]]) -> None:
+        if self.database.backend != "mysql":
+            return
+        with self._connect() as conn:
+            database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+            database_name = database_row["database_name"] if database_row else ""
+            has_sample_name = self._mysql_column_exists(conn, database_name, "sample_materials", "supplier")
+            has_sample_id = self._mysql_column_exists(conn, database_name, "sample_materials", "supplier_id")
+            if not has_sample_id:
+                conn.execute("ALTER TABLE sample_materials ADD COLUMN supplier_id BIGINT UNSIGNED NULL AFTER supplier_part_number")
+            if has_sample_name:
+                conn.execute("UPDATE sample_materials SET supplier_id = NULL")
+                for supplier_name, supplier_id in self.legacy_supplier_ids(suppliers).items():
+                    if supplier_id is not None:
+                        conn.execute(
+                            "UPDATE sample_materials SET supplier_id = ? WHERE supplier = ?",
+                            (supplier_id, supplier_name),
+                        )
+                conn.execute("ALTER TABLE sample_materials DROP COLUMN supplier")
+            if self._mysql_column_exists(conn, database_name, "inventory_items", "supplier_name"):
+                conn.execute("ALTER TABLE inventory_items DROP COLUMN supplier_name")
+            conn.commit()
 
     def list_items(self) -> list[InventoryItem]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 ORDER BY id DESC
                 """
@@ -48,14 +86,15 @@ class InventoryStore:
 
     def create_item(self, item: InventoryItem) -> InventoryItem:
         item.validate_required()
+        opening_quantity = item.quantity
         with self._connect() as conn:
             try:
                 if self._has_category_column(conn):
                     cursor = conn.execute(
                         """
                         INSERT INTO inventory_items (
-                            category, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            category, name, code, specification, supplier_id, unit, quantity, remark
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item.name,
@@ -63,9 +102,8 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
-                            item.quantity,
+                            "0",
                             item.remark,
                         ),
                     )
@@ -73,38 +111,60 @@ class InventoryStore:
                     cursor = conn.execute(
                         """
                         INSERT INTO inventory_items (
-                            name, code, specification, supplier_id, supplier_name, unit, quantity, remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            name, code, specification, supplier_id, unit, quantity, remark
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item.name,
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
-                            item.quantity,
+                            "0",
                             item.remark,
                         ),
                     )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "inventory_items.code" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateInventoryCodeError("存货编码已存在") from exc
-                raise
+                raise DuplicateInventoryCodeError("存货编码已存在") from exc
+            item_id = int(cursor.lastrowid)
+            if Decimal(opening_quantity) > 0:
+                self._insert_inventory_movement(
+                    conn,
+                    InventoryMovement(
+                        movement_type="入库",
+                        item_id=item_id,
+                        quantity=opening_quantity,
+                        business_date=self._today(conn),
+                        operator="系统",
+                        remark="新建存货期初数量",
+                        business_type="期初入库",
+                        source_type="inventory_item",
+                        source_id=item_id,
+                    ),
+                )
             conn.commit()
             row = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 WHERE id = ?
                 """,
-                (int(cursor.lastrowid),),
+                (item_id,),
             ).fetchone()
         return self._row_to_item(row)
 
     def update_item(self, item_id: int, item: InventoryItem) -> InventoryItem | None:
         item.validate_required()
         with self._connect() as conn:
+            current = self._get_item_row(conn, item_id)
+            if current is None:
+                return None
+            if item.quantity != str(current["quantity"]):
+                raise ValueError("存货数量不能直接修改，请使用出入库或盘点功能")
             try:
                 if self._has_category_column(conn):
                     result = conn.execute(
@@ -115,9 +175,7 @@ class InventoryStore:
                             code = ?,
                             specification = ?,
                             supplier_id = ?,
-                            supplier_name = ?,
                             unit = ?,
-                            quantity = ?,
                             remark = ?
                         WHERE id = ?
                         """,
@@ -127,9 +185,7 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
-                            item.quantity,
                             item.remark,
                             item_id,
                         ),
@@ -142,9 +198,7 @@ class InventoryStore:
                             code = ?,
                             specification = ?,
                             supplier_id = ?,
-                            supplier_name = ?,
                             unit = ?,
-                            quantity = ?,
                             remark = ?
                         WHERE id = ?
                         """,
@@ -153,23 +207,23 @@ class InventoryStore:
                             item.code,
                             item.specification,
                             item.supplier_id,
-                            item.supplier_name,
                             item.unit,
-                            item.quantity,
                             item.remark,
                             item_id,
                         ),
                     )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "inventory_items.code" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateInventoryCodeError("存货编码已存在") from exc
-                raise
+                raise DuplicateInventoryCodeError("存货编码已存在") from exc
             if result.rowcount != 1:
                 return None
             conn.commit()
             row = conn.execute(
                 """
-                SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
                 FROM inventory_items
                 WHERE id = ?
                 """,
@@ -179,6 +233,18 @@ class InventoryStore:
 
     def delete_item(self, item_id: int) -> bool:
         with self._connect() as conn:
+            if self._table_exists(conn, "inventory_count_items"):
+                pending = conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM inventory_count_items ci
+                    JOIN inventory_counts c ON c.id = ci.count_id
+                    WHERE ci.item_id = ? AND c.status IN ('草稿', '盘点中', '已退回', '待审核')
+                    """,
+                    (item_id,),
+                ).fetchone()
+                if int(pending["count"] if pending else 0) > 0:
+                    raise ValueError("物料存在未完成盘点单，不能删除")
             result = conn.execute("DELETE FROM inventory_items WHERE id = ?", (item_id,))
             conn.commit()
         return result.rowcount == 1
@@ -218,10 +284,12 @@ class InventoryStore:
                     """,
                     (bom.parent_item_id, bom.product_model, bom.remark),
                 )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "bom_records.parent_item_id" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateBomError("BOM已存在") from exc
-                raise
+                raise DuplicateBomError("BOM已存在") from exc
             bom_id = int(cursor.lastrowid)
             self._replace_bom_components(conn, bom_id, bom.components)
             conn.commit()
@@ -243,10 +311,12 @@ class InventoryStore:
                     """,
                     (bom.parent_item_id, bom.product_model, bom.remark, bom_id),
                 )
-            except sqlite3.IntegrityError as exc:
+            except Exception as exc:
+                if not is_integrity_error(exc):
+                    raise
                 if "bom_records.parent_item_id" in str(exc) or "UNIQUE" in str(exc):
                     raise DuplicateBomError("BOM已存在") from exc
-                raise
+                raise DuplicateBomError("BOM已存在") from exc
             if result.rowcount != 1:
                 return None
             self._replace_bom_components(conn, bom_id, bom.components)
@@ -257,6 +327,191 @@ class InventoryStore:
     def delete_bom(self, bom_id: int) -> bool:
         with self._connect() as conn:
             result = conn.execute("DELETE FROM bom_records WHERE id = ?", (bom_id,))
+            conn.commit()
+        return result.rowcount == 1
+
+    def list_samples(self) -> list[SampleRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, sequence, start_date, customer, size, model, category, quantity,
+                       customer_required_date, production_note, created_at, updated_at
+                       , sample_status
+                FROM sample_records
+                ORDER BY updated_at DESC, id DESC
+                """
+            ).fetchall()
+            return [self._row_to_sample(conn, row, str(index)) for index, row in enumerate(rows, start=1)]
+
+    def get_sample(self, sample_id: int) -> SampleRecord | None:
+        with self._connect() as conn:
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row) if row else None
+
+    def create_sample(self, sample: SampleRecord) -> SampleRecord:
+        sample.validate_required()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO sample_records (
+                    sequence, start_date, customer, size, model, category, quantity,
+                    customer_required_date, sample_status, production_note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+                """,
+                (
+                    "",
+                    sample.start_date,
+                    sample.customer,
+                    sample.size,
+                    sample.model,
+                    sample.category,
+                    sample.quantity,
+                    sample.customer_required_date,
+                    sample.sample_status,
+                    sample.production_note,
+                ),
+            )
+            sample_id = int(cursor.lastrowid)
+            self._replace_sample_materials(conn, sample_id, sample.materials)
+            conn.commit()
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row, self._sample_display_sequence(conn, sample_id))
+
+    def update_sample(self, sample_id: int, sample: SampleRecord) -> SampleRecord | None:
+        sample.validate_required()
+        with self._connect() as conn:
+            if self._get_sample_row(conn, sample_id) is None:
+                return None
+            result = conn.execute(
+                """
+                UPDATE sample_records
+                SET sequence = ?,
+                    start_date = ?,
+                    customer = ?,
+                    size = ?,
+                    model = ?,
+                    category = ?,
+                    quantity = ?,
+                    customer_required_date = ?,
+                    sample_status = ?,
+                    production_note = ?,
+                    updated_at = datetime('now', 'localtime')
+                WHERE id = ?
+                """,
+                (
+                    "",
+                    sample.start_date,
+                    sample.customer,
+                    sample.size,
+                    sample.model,
+                    sample.category,
+                    sample.quantity,
+                    sample.customer_required_date,
+                    sample.sample_status,
+                    sample.production_note,
+                    sample_id,
+                ),
+            )
+            if result.rowcount != 1:
+                return None
+            self._replace_sample_materials(conn, sample_id, sample.materials)
+            conn.commit()
+            row = self._get_sample_row(conn, sample_id)
+            return self._row_to_sample(conn, row, self._sample_display_sequence(conn, sample_id))
+
+    def delete_sample(self, sample_id: int) -> bool:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sample_materials WHERE sample_id = ?", (sample_id,))
+            result = conn.execute("DELETE FROM sample_records WHERE id = ?", (sample_id,))
+            conn.commit()
+        return result.rowcount == 1
+
+    def list_inventory_movements(self) -> list[InventoryMovement]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                       business_type, source_type, source_id,
+                       item_specification, item_unit, quantity, change_quantity,
+                       before_quantity, after_quantity, business_date, operator, remark, created_at
+                FROM inventory_movements
+                ORDER BY id DESC
+                """
+            ).fetchall()
+            return [self._row_to_inventory_movement(row) for row in rows]
+
+    def create_inventory_movement(self, movement: InventoryMovement) -> InventoryMovement:
+        movement.validate_required()
+        with self._connect() as conn:
+            movement_id = self._insert_inventory_movement(conn, movement)
+            conn.commit()
+            row = self._get_inventory_movement_row(conn, movement_id)
+            return self._row_to_inventory_movement(row)
+
+    def _insert_inventory_movement(self, conn: sqlite3.Connection, movement: InventoryMovement) -> int:
+        movement.validate_required()
+        item = self._get_item_row(conn, movement.item_id, for_update=True)
+        if item is None:
+            raise ValueError("存货不存在")
+        change_quantity, before_quantity, after_quantity = movement.apply_to(str(item["quantity"]))
+        conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (after_quantity, movement.item_id))
+        created_at_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+        cursor = conn.execute(
+            f"""
+            INSERT INTO inventory_movements (
+                movement_no, movement_type, business_type, source_type, source_id,
+                item_id, item_name, item_code, item_specification, item_unit,
+                quantity, change_quantity, before_quantity, after_quantity,
+                business_date, operator, remark, created_at
+            ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {created_at_sql})
+            """,
+            (
+                movement.movement_type,
+                movement.business_type,
+                movement.source_type,
+                movement.source_id,
+                movement.item_id,
+                item["name"],
+                item["code"],
+                item["specification"],
+                item["unit"],
+                movement.quantity,
+                change_quantity,
+                before_quantity,
+                after_quantity,
+                movement.business_date,
+                movement.operator,
+                movement.remark,
+            ),
+        )
+        movement_id = int(cursor.lastrowid)
+        conn.execute("UPDATE inventory_movements SET movement_no = ? WHERE id = ?", (f"IM{movement_id:08d}", movement_id))
+        return movement_id
+
+    @staticmethod
+    def _today(conn: sqlite3.Connection) -> str:
+        return date.today().isoformat()
+
+    def delete_inventory_movement(self, movement_id: int) -> bool:
+        with self._connect() as conn:
+            movement = self._get_inventory_movement_row(conn, movement_id)
+            if movement is None:
+                return False
+            if movement["source_type"]:
+                raise ValueError("系统生成的库存流水不能删除")
+            latest = conn.execute("SELECT id FROM inventory_movements ORDER BY id DESC LIMIT 1").fetchone()
+            if latest is not None and int(latest["id"]) != movement_id:
+                raise ValueError("只能删除最新一条出入库流水")
+            item = self._get_item_row(conn, int(movement["item_id"]))
+            if item is None:
+                raise ValueError("存货不存在")
+            current = Decimal(str(item["quantity"]))
+            change = Decimal(str(movement["change_quantity"]))
+            restored = current - change
+            if restored < 0:
+                raise ValueError("删除后库存不能为负数")
+            conn.execute("UPDATE inventory_items SET quantity = ? WHERE id = ?", (self._format_decimal(restored), int(movement["item_id"])))
+            result = conn.execute("DELETE FROM inventory_movements WHERE id = ?", (movement_id,))
             conn.commit()
         return result.rowcount == 1
 
@@ -277,6 +532,130 @@ class InventoryStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            if self.database.backend == "mysql":
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inventory_items (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        category VARCHAR(64) NOT NULL,
+                        name VARCHAR(255) NOT NULL,
+                        code VARCHAR(255) NOT NULL,
+                        specification VARCHAR(512) NOT NULL DEFAULT '',
+                        supplier_id BIGINT UNSIGNED NOT NULL,
+                        unit VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_inventory_items_code (code)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS bom_records (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        parent_item_id BIGINT UNSIGNED NOT NULL,
+                        product_model VARCHAR(255) NOT NULL,
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        updated_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        UNIQUE KEY uq_bom_records_parent_model (parent_item_id, product_model),
+                        CONSTRAINT fk_bom_records_parent_item_id FOREIGN KEY (parent_item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS bom_components (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        bom_id BIGINT UNSIGNED NOT NULL,
+                        parent_item_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                        section VARCHAR(64) NOT NULL DEFAULT '',
+                        component_item_id BIGINT UNSIGNED NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        loss_rate VARCHAR(64) NOT NULL DEFAULT '0',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_bom_components_bom_id (bom_id),
+                        KEY idx_bom_components_parent_item_id (parent_item_id),
+                        KEY idx_bom_components_component_item_id (component_item_id),
+                        CONSTRAINT fk_bom_components_bom_id FOREIGN KEY (bom_id) REFERENCES bom_records (id) ON DELETE CASCADE,
+                        CONSTRAINT fk_bom_components_parent_item_id FOREIGN KEY (parent_item_id) REFERENCES inventory_items (id),
+                        CONSTRAINT fk_bom_components_component_item_id FOREIGN KEY (component_item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sample_records (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        sequence VARCHAR(64) NOT NULL,
+                        start_date VARCHAR(64) NOT NULL,
+                        customer VARCHAR(255) NOT NULL,
+                        size VARCHAR(255) NOT NULL DEFAULT '',
+                        model VARCHAR(255) NOT NULL,
+                        category VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        customer_required_date VARCHAR(64) NOT NULL DEFAULT '',
+                        sample_status VARCHAR(64) NOT NULL DEFAULT '跟进中',
+                        production_note VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        updated_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sample_materials (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        sample_id BIGINT UNSIGNED NOT NULL,
+                        material_name VARCHAR(64) NOT NULL,
+                        material_model VARCHAR(255) NOT NULL DEFAULT '',
+                        supplier_part_number VARCHAR(255) NOT NULL DEFAULT '',
+                        supplier_id BIGINT UNSIGNED NULL,
+                        delivery_status VARCHAR(64) NOT NULL,
+                        PRIMARY KEY (id),
+                        KEY idx_sample_materials_sample_id (sample_id),
+                        CONSTRAINT fk_sample_materials_sample_id FOREIGN KEY (sample_id) REFERENCES sample_records (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inventory_movements (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        movement_no VARCHAR(64) NOT NULL DEFAULT '',
+                        movement_type VARCHAR(64) NOT NULL,
+                        business_type VARCHAR(64) NOT NULL DEFAULT '普通收发',
+                        source_type VARCHAR(64) NOT NULL DEFAULT '',
+                        source_id BIGINT UNSIGNED NULL,
+                        item_id BIGINT UNSIGNED NOT NULL,
+                        item_name VARCHAR(255) NOT NULL,
+                        item_code VARCHAR(255) NOT NULL,
+                        item_specification VARCHAR(512) NOT NULL DEFAULT '',
+                        item_unit VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        change_quantity VARCHAR(64) NOT NULL,
+                        before_quantity VARCHAR(64) NOT NULL,
+                        after_quantity VARCHAR(64) NOT NULL,
+                        business_date VARCHAR(64) NOT NULL,
+                        operator VARCHAR(255) NOT NULL DEFAULT '',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_inventory_movements_item_id (item_id),
+                        KEY idx_inventory_movements_business_date (business_date),
+                        CONSTRAINT fk_inventory_movements_item_id FOREIGN KEY (item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                self._ensure_mysql_sample_columns(conn)
+                self._ensure_mysql_inventory_movement_columns(conn)
+                conn.commit()
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS inventory_items (
@@ -286,7 +665,6 @@ class InventoryStore:
                     code TEXT NOT NULL UNIQUE,
                     specification TEXT NOT NULL DEFAULT '',
                     supplier_id INTEGER NOT NULL,
-                    supplier_name TEXT NOT NULL,
                     unit TEXT NOT NULL,
                     quantity TEXT NOT NULL,
                     remark TEXT NOT NULL DEFAULT ''
@@ -314,18 +692,94 @@ class InventoryStore:
                     loss_rate TEXT NOT NULL DEFAULT '0',
                     remark TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS sample_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sequence TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    customer TEXT NOT NULL,
+                    size TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    customer_required_date TEXT NOT NULL DEFAULT '',
+                    sample_status TEXT NOT NULL DEFAULT '跟进中',
+                    production_note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
+                CREATE TABLE IF NOT EXISTS sample_materials (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sample_id INTEGER NOT NULL REFERENCES sample_records(id) ON DELETE CASCADE,
+                    material_name TEXT NOT NULL,
+                    material_model TEXT NOT NULL DEFAULT '',
+                    supplier_part_number TEXT NOT NULL DEFAULT '',
+                    supplier_id INTEGER,
+                    delivery_status TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS inventory_movements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    movement_no TEXT NOT NULL DEFAULT '',
+                    movement_type TEXT NOT NULL,
+                    business_type TEXT NOT NULL DEFAULT '普通收发',
+                    source_type TEXT NOT NULL DEFAULT '',
+                    source_id INTEGER,
+                    item_id INTEGER NOT NULL REFERENCES inventory_items(id),
+                    item_name TEXT NOT NULL,
+                    item_code TEXT NOT NULL,
+                    item_specification TEXT NOT NULL DEFAULT '',
+                    item_unit TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    change_quantity TEXT NOT NULL,
+                    before_quantity TEXT NOT NULL,
+                    after_quantity TEXT NOT NULL,
+                    business_date TEXT NOT NULL,
+                    operator TEXT NOT NULL DEFAULT '',
+                    remark TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
                 """
             )
+            self._ensure_sqlite_inventory_movement_columns(conn)
             self._ensure_bom_component_columns(conn)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.database.backend == "mysql":
+            return mysql_connection(self.database)  # type: ignore[return-value]
+        if self.db_path is None:
+            raise ValueError("SQLite database path is required")
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _has_category_column(self, conn: sqlite3.Connection) -> bool:
+        if self.database.backend == "mysql":
+            return True
         return any(row["name"] == "category" for row in conn.execute("PRAGMA table_info(inventory_items)").fetchall())
+
+    def _table_exists(self, conn: sqlite3.Connection, table_name: str) -> bool:
+        if self.database.backend == "mysql":
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = ?
+                """,
+                (table_name,),
+            ).fetchone()
+            return int(row["count"] if row else 0) > 0
+        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)).fetchone()
+        return row is not None
+
+    def _mysql_column_exists(self, conn, database_name: str, table_name: str, column_name: str) -> bool:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM information_schema.columns
+            WHERE table_schema = ? AND table_name = ? AND column_name = ?
+            """,
+            (database_name, table_name, column_name),
+        ).fetchone()
+        return int(row["count"] if row else 0) > 0
 
     def _ensure_bom_component_columns(self, conn: sqlite3.Connection) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(bom_components)").fetchall()}
@@ -343,12 +797,75 @@ class InventoryStore:
             """
         )
 
-    def _get_item_row(self, conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
-        return conn.execute(
+    def _ensure_mysql_sample_columns(self, conn: sqlite3.Connection) -> None:
+        database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+        database_name = database_row["database_name"] if database_row else ""
+        row = conn.execute(
             """
-            SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
+            SELECT COUNT(*) AS count
+            FROM information_schema.columns
+            WHERE table_schema = ? AND table_name = ? AND column_name = ?
+            """,
+            (database_name, "sample_records", "sample_status"),
+        ).fetchone()
+        if int(row["count"] if row else 0) == 0:
+            conn.execute("ALTER TABLE sample_records ADD COLUMN sample_status VARCHAR(64) NOT NULL DEFAULT '跟进中' AFTER customer_required_date")
+
+    def _ensure_mysql_inventory_movement_columns(self, conn: sqlite3.Connection) -> None:
+        database_row = conn.execute("SELECT DATABASE() AS database_name").fetchone()
+        database_name = database_row["database_name"] if database_row else ""
+        for column, definition in (
+            ("business_type", "VARCHAR(64) NOT NULL DEFAULT '普通收发'"),
+            ("source_type", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("source_id", "BIGINT UNSIGNED NULL"),
+        ):
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count FROM information_schema.columns
+                WHERE table_schema = ? AND table_name = 'inventory_movements' AND column_name = ?
+                """,
+                (database_name, column),
+            ).fetchone()
+            if int(row["count"] if row else 0) == 0:
+                conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+        index_row = conn.execute(
+            """
+            SELECT COUNT(*) AS count FROM information_schema.statistics
+            WHERE table_schema = ? AND table_name = 'inventory_movements'
+              AND index_name = 'uq_inventory_movements_count_source'
+            """,
+            (database_name,),
+        ).fetchone()
+        if int(index_row["count"] if index_row else 0) == 0:
+            conn.execute(
+                "CREATE UNIQUE INDEX uq_inventory_movements_count_source ON inventory_movements (source_type, source_id)"
+            )
+
+    def _ensure_sqlite_inventory_movement_columns(self, conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_movements)").fetchall()}
+        for column, definition in (
+            ("business_type", "TEXT NOT NULL DEFAULT '普通收发'"),
+            ("source_type", "TEXT NOT NULL DEFAULT ''"),
+            ("source_id", "INTEGER"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE inventory_movements ADD COLUMN {column} {definition}")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_inventory_movements_count_source
+            ON inventory_movements(source_type, source_id)
+            WHERE source_id IS NOT NULL
+            """
+        )
+
+    def _get_item_row(self, conn: sqlite3.Connection, item_id: int, for_update: bool = False) -> sqlite3.Row | None:
+        lock = " FOR UPDATE" if for_update and self.database.backend == "mysql" else ""
+        return conn.execute(
+            f"""
+            SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
             FROM inventory_items
             WHERE id = ?
+            {lock}
             """,
             (item_id,),
         ).fetchone()
@@ -361,6 +878,31 @@ class InventoryStore:
             WHERE id = ?
             """,
             (bom_id,),
+        ).fetchone()
+
+    def _get_sample_row(self, conn: sqlite3.Connection, sample_id: int) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT id, sequence, start_date, customer, size, model, category, quantity,
+                   customer_required_date, production_note, created_at, updated_at,
+                   sample_status
+            FROM sample_records
+            WHERE id = ?
+            """,
+            (sample_id,),
+        ).fetchone()
+
+    def _get_inventory_movement_row(self, conn: sqlite3.Connection, movement_id: int):
+        return conn.execute(
+            """
+            SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                   business_type, source_type, source_id,
+                   item_specification, item_unit, quantity, change_quantity,
+                   before_quantity, after_quantity, business_date, operator, remark, created_at
+            FROM inventory_movements
+            WHERE id = ?
+            """,
+            (movement_id,),
         ).fetchone()
 
     def _get_bom_for_parent(self, conn: sqlite3.Connection, parent_item_id: int) -> sqlite3.Row | None:
@@ -385,6 +927,27 @@ class InventoryStore:
             [
                 (bom_id, item.parent_item_id, item.section, item.component_item_id, item.quantity, item.loss_rate, item.remark)
                 for item in components
+            ],
+        )
+
+    def _replace_sample_materials(self, conn: sqlite3.Connection, sample_id: int, materials: list[SampleMaterial]) -> None:
+        conn.execute("DELETE FROM sample_materials WHERE sample_id = ?", (sample_id,))
+        conn.executemany(
+            """
+            INSERT INTO sample_materials (
+                sample_id, material_name, material_model, supplier_part_number, supplier_id, delivery_status
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    sample_id,
+                    item.material_name,
+                    item.material_model,
+                    item.supplier_part_number,
+                    item.supplier_id,
+                    item.delivery_status,
+                )
+                for item in materials
             ],
         )
 
@@ -449,6 +1012,84 @@ class InventoryStore:
                 )
             )
         return components
+
+    def _sample_display_sequence(self, conn: sqlite3.Connection, sample_id: int) -> str:
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM sample_records
+            ORDER BY updated_at DESC, id DESC
+            """
+        ).fetchall()
+        for index, row in enumerate(rows, start=1):
+            if int(row["id"]) == sample_id:
+                return str(index)
+        return ""
+
+    def _row_to_sample(self, conn: sqlite3.Connection, row: sqlite3.Row, sequence: str | None = None) -> SampleRecord:
+        return SampleRecord(
+            id=row["id"],
+            sequence=sequence if sequence is not None else row["sequence"],
+            start_date=row["start_date"],
+            customer=row["customer"],
+            size=row["size"],
+            model=row["model"],
+            category=row["category"],
+            quantity=row["quantity"],
+            customer_required_date=row["customer_required_date"],
+            sample_status=row["sample_status"],
+            production_note=row["production_note"],
+            materials=self._list_sample_materials(conn, int(row["id"])),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def _list_sample_materials(self, conn: sqlite3.Connection, sample_id: int) -> list[SampleMaterial]:
+        rows = conn.execute(
+            """
+            SELECT id, sample_id, material_name, material_model, supplier_part_number, supplier_id, delivery_status
+            FROM sample_materials
+            WHERE sample_id = ?
+            ORDER BY id ASC
+            """,
+            (sample_id,),
+        ).fetchall()
+        return [
+            SampleMaterial(
+                id=row["id"],
+                sample_id=row["sample_id"],
+                material_name=row["material_name"],
+                material_model=row["material_model"],
+                supplier_part_number=row["supplier_part_number"],
+                supplier_id=row["supplier_id"],
+                supplier_name="",
+                delivery_status=row["delivery_status"],
+            )
+            for row in rows
+        ]
+
+    def _row_to_inventory_movement(self, row) -> InventoryMovement:
+        return InventoryMovement(
+            id=row["id"],
+            movement_no=row["movement_no"],
+            movement_type=row["movement_type"],
+            business_type=row["business_type"],
+            source_type=row["source_type"],
+            source_id=row["source_id"],
+            item_id=row["item_id"],
+            item_name=row["item_name"],
+            item_code=row["item_code"],
+            item_specification=row["item_specification"],
+            item_unit=row["item_unit"],
+            quantity=row["quantity"],
+            change_quantity=row["change_quantity"],
+            before_quantity=row["before_quantity"],
+            after_quantity=row["after_quantity"],
+            business_date=row["business_date"],
+            operator=row["operator"],
+            remark=row["remark"],
+            created_at=row["created_at"],
+        )
 
     def _expand_components(
         self,
@@ -526,7 +1167,7 @@ class InventoryStore:
             code=row["code"],
             specification=row["specification"],
             supplier_id=row["supplier_id"],
-            supplier_name=row["supplier_name"],
+            supplier_name="",
             unit=row["unit"],
             quantity=row["quantity"],
             remark=row["remark"],

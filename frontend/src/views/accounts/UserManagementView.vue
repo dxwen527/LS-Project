@@ -95,6 +95,7 @@ function openEdit(user: AccountUser): void {
 
 async function save(): Promise<void> {
   try {
+    error.value = '';
     const payload = { username: form.username, name: form.name, role_id: form.role_id, phone: form.phone, email: form.email, is_active: form.is_active };
     if (form.id) await accountsApi.updateUser(form.id, payload);
     else await accountsApi.createUser({ ...payload, password: form.password });
@@ -102,7 +103,7 @@ async function save(): Promise<void> {
     ElMessage.success('用户已保存。');
     await load();
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '保存失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '保存失败', '保存失败', { type: 'error' });
   }
 }
 
@@ -115,11 +116,12 @@ function openPassword(user: AccountUser): void {
 async function savePassword(): Promise<void> {
   if (!passwordUser.value) return;
   try {
+    error.value = '';
     await accountsApi.resetPassword(passwordUser.value.id, newPassword.value);
     passwordOpen.value = false;
     ElMessage.success('密码已重置。');
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '重置失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '重置失败', '重置失败', { type: 'error' });
   }
 }
 

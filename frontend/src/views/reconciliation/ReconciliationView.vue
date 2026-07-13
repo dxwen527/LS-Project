@@ -146,13 +146,14 @@ function openEdit(supplier: Supplier): void {
 async function save(): Promise<void> {
   saving.value = true;
   try {
+    error.value = '';
     if (form.id) await suppliersApi.update(form.id, payloadFromForm());
     else await suppliersApi.create(payloadFromForm());
     editing.value = false;
     ElMessage.success('供应商已保存。');
     await load();
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '供应商保存失败';
+    await ElMessageBox.alert(exception instanceof Error ? exception.message : '供应商保存失败', '保存失败', { type: 'error' });
   } finally {
     saving.value = false;
   }
