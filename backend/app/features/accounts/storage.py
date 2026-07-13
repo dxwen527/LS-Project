@@ -19,6 +19,7 @@ PERMISSION_CATALOG = [
     {"codename": "nav_production_bom", "name": "BOM管理", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_production_samples", "name": "样品登记", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_production_movements", "name": "出入库管理", "kind": "menu", "group": "生产管理"},
+    {"codename": "nav_production_inventory_count", "name": "库存盘点", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_accounts_users", "name": "用户管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_roles", "name": "角色管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_permissions", "name": "权限管理", "kind": "menu", "group": "账号管理"},
@@ -38,6 +39,11 @@ PERMISSION_CATALOG = [
     {"codename": "action_sample_delete", "name": "删除样品登记", "kind": "action", "group": "样品登记"},
     {"codename": "action_inventory_movement_save", "name": "新增出入库流水", "kind": "action", "group": "出入库管理"},
     {"codename": "action_inventory_movement_delete", "name": "删除出入库流水", "kind": "action", "group": "出入库管理"},
+    {"codename": "action_inventory_count_create", "name": "创建、开始和作废盘点单", "kind": "action", "group": "库存盘点"},
+    {"codename": "action_inventory_count_entry", "name": "录入和导入盘点数量", "kind": "action", "group": "库存盘点"},
+    {"codename": "action_inventory_count_submit", "name": "提交盘点审核", "kind": "action", "group": "库存盘点"},
+    {"codename": "action_inventory_count_review", "name": "退回和审核盘点单", "kind": "action", "group": "库存盘点"},
+    {"codename": "action_inventory_count_export", "name": "导出库存和盘点结果", "kind": "action", "group": "库存盘点"},
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]
@@ -215,6 +221,13 @@ class AccountStore:
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM users ORDER BY id DESC").fetchall()
         return [self._public_user(row) for row in rows]
+
+    def list_active_user_summaries(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, username, name FROM users WHERE is_active = 1 ORDER BY name ASC, id ASC"
+            ).fetchall()
+        return [{"id": int(row["id"]), "username": row["username"], "name": row["name"]} for row in rows]
 
     def get_user(self, user_id: int) -> dict[str, Any] | None:
         with self._connect() as connection:

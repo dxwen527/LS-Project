@@ -4,7 +4,9 @@ from pathlib import Path
 
 from backend.app.features.contracts.models import GeneratedFiles, OrderHeader, OrderRecord
 from backend.app.features.contracts.storage import OrderStore
+from backend.app.core.database import DatabaseConfig
 from backend.app.features.production.models import InventoryMovement, SampleRecord
+from backend.app.features.production.storage import InventoryStore
 
 
 class OrderStoreTest(unittest.TestCase):
@@ -129,6 +131,26 @@ class OrderStoreTest(unittest.TestCase):
             InventoryMovement.from_dict({"movement_type": "出库", "item_id": 1, "quantity": "11", "business_date": "2026-07-09"}).apply_to("10")
         with self.assertRaisesRegex(ValueError, "出入库类型不在允许范围内"):
             InventoryMovement.from_dict({"movement_type": "借出", "item_id": 1, "quantity": "1", "business_date": "2026-07-09"}).validate_required()
+
+    def test_mysql_inventory_movement_reads_stock_with_row_lock(self):
+        class FakeResult:
+            def fetchone(self):
+                return None
+
+        class FakeConnection:
+            sql = ""
+
+            def execute(self, sql, params):
+                self.sql = sql
+                return FakeResult()
+
+        store = InventoryStore.__new__(InventoryStore)
+        store.database = DatabaseConfig(backend="mysql", mysql={})
+        connection = FakeConnection()
+
+        store._get_item_row(connection, 1, for_update=True)
+
+        self.assertTrue(connection.sql.strip().endswith("FOR UPDATE"))
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ import ReconciliationView from './views/reconciliation/ReconciliationView.vue';
 const { user, checking, setUser, logout } = useAuth();
 const activeModule = ref<'contract' | 'reconciliation' | 'production' | 'accounts'>('contract');
 const contractView = ref<'new' | 'history'>('new');
-const productionView = ref<'inventory' | 'bom' | 'samples' | 'movements'>('inventory');
+const productionView = ref<'inventory' | 'bom' | 'samples' | 'movements' | 'counts'>('inventory');
 const accountView = ref<'users' | 'roles' | 'permissions'>('users');
 
 function can(permission: string): boolean {
@@ -60,8 +60,8 @@ function openAccount(view: 'users' | 'roles' | 'permissions'): void {
   accountView.value = view;
 }
 
-function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements'): void {
-  const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom', samples: 'nav_production_samples', movements: 'nav_production_movements' }[view];
+function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts'): void {
+  const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom', samples: 'nav_production_samples', movements: 'nav_production_movements', counts: 'nav_production_inventory_count' }[view];
   if (!can(permission)) return;
   activeModule.value = 'production';
   productionView.value = view;
@@ -70,7 +70,7 @@ function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements'): vo
 function selectLanding(): void {
   if (can('nav_contract_new') || can('nav_contract_history')) openContract(firstAccessibleContractView(user.value));
   else if (can('nav_reconciliation')) activeModule.value = 'reconciliation';
-  else if (can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements')) openProduction(firstAccessibleProductionView(user.value));
+  else if (can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_inventory_count')) openProduction(firstAccessibleProductionView(user.value));
   else openAccount(firstAccessibleAccountView(user.value));
 }
 

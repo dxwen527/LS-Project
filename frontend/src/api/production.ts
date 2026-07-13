@@ -11,7 +11,8 @@ export interface InventoryItem {
   remark: string;
 }
 
-export type InventoryItemPayload = Omit<InventoryItem, 'id' | 'created_at' | 'supplier_name'>;
+export type InventoryItemCreatePayload = Omit<InventoryItem, 'id' | 'created_at' | 'supplier_name'>;
+export type InventoryItemUpdatePayload = Omit<InventoryItemCreatePayload, 'quantity'>;
 
 export interface BomItemSummary {
   id: number;
@@ -160,8 +161,8 @@ export const productionApi = {
   sampleStatuses: () => request<{ items: SampleDeliveryStatus[] }>('/api/production/sample-statuses'),
   sampleProductionStatuses: () => request<{ items: SampleStatus[] }>('/api/production/sample-production-statuses'),
   listInventory: () => request<{ items: InventoryItem[] }>('/api/production/inventory-items'),
-  createInventory: (payload: InventoryItemPayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
-  updateInventory: (id: number, payload: InventoryItemPayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
+  createInventory: (payload: InventoryItemCreatePayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
+  updateInventory: (id: number, payload: InventoryItemUpdatePayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
   deleteInventory: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-items/${id}`, { method: 'DELETE' }),
   listBoms: () => request<{ items: BomRecord[] }>('/api/production/boms'),
   getBom: (id: number) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`),

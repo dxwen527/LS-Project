@@ -14,9 +14,10 @@ export function firstAccessibleAccountView(user: AccountUser | null): 'users' | 
   return 'permissions';
 }
 
-export function firstAccessibleProductionView(user: AccountUser | null): 'inventory' | 'bom' | 'samples' | 'movements' {
+export function firstAccessibleProductionView(user: AccountUser | null): 'inventory' | 'bom' | 'samples' | 'movements' | 'counts' {
   if (canAccess(user, 'nav_production_inventory')) return 'inventory';
   if (canAccess(user, 'nav_production_bom')) return 'bom';
   if (canAccess(user, 'nav_production_samples')) return 'samples';
-  return 'movements';
+  if (canAccess(user, 'nav_production_movements')) return 'movements';
+  return 'counts';
 }

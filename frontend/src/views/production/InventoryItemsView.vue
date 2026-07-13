@@ -60,7 +60,12 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12"><el-form-item label="存货数量" required><el-input v-model.trim="form.quantity" inputmode="decimal" /></el-form-item></el-col>
+          <el-col :span="12">
+            <el-form-item :label="form.id ? '当前库存' : '期初数量'" required>
+              <el-input v-if="!form.id" v-model.trim="form.quantity" inputmode="decimal" />
+              <div v-else class="readonly-stock"><strong>{{ form.quantity }}</strong><small>库存数量请通过出入库或盘点调整</small></div>
+            </el-form-item>
+          </el-col>
         </el-row>
         <el-form-item label="备注"><el-input v-model.trim="form.remark" type="textarea" :rows="3" /></el-form-item>
       </el-form>
@@ -80,7 +85,7 @@ import { Plus, Refresh } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import type { AccountUser } from '../../api/accounts';
-import { productionApi, type InventoryItem, type InventoryItemPayload } from '../../api/production';
+import { productionApi, type InventoryItem, type InventoryItemCreatePayload, type InventoryItemUpdatePayload } from '../../api/production';
 import { suppliersApi, type Supplier } from '../../api/suppliers';
 import { canAccess } from '../../composables/usePermissions';
 
@@ -101,7 +106,7 @@ const pageSize = 15;
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
-const form = reactive<InventoryItemPayload & { id: number }>({
+const form = reactive<InventoryItemCreatePayload & { id: number }>({
   id: 0,
   name: '',
   code: '',
@@ -154,7 +159,7 @@ function applySupplierRule(): void {
   if (lockedSupplierId.value) form.supplier_id = lockedSupplierId.value;
 }
 
-function payloadFromForm(): InventoryItemPayload {
+function createPayloadFromForm(): InventoryItemCreatePayload {
   return {
     name: form.name,
     code: form.code,
@@ -164,6 +169,11 @@ function payloadFromForm(): InventoryItemPayload {
     quantity: form.quantity,
     remark: form.remark
   };
+}
+
+function updatePayloadFromForm(): InventoryItemUpdatePayload {
+  const { quantity: _quantity, ...payload } = createPayloadFromForm();
+  return payload;
 }
 
 async function load(): Promise<void> {
@@ -209,8 +219,8 @@ async function save(): Promise<void> {
   saving.value = true;
   try {
     error.value = '';
-    if (form.id) await productionApi.updateInventory(form.id, payloadFromForm());
-    else await productionApi.createInventory(payloadFromForm());
+    if (form.id) await productionApi.updateInventory(form.id, updatePayloadFromForm());
+    else await productionApi.createInventory(createPayloadFromForm());
     editing.value = false;
     ElMessage.success('存货已保存。');
     await load();
@@ -234,3 +244,9 @@ async function remove(item: InventoryItem): Promise<void> {
 
 onMounted(load);
 </script>
+
+<style scoped>
+.readonly-stock { min-height: 40px; display: flex; flex-direction: column; justify-content: center; }
+.readonly-stock strong { font-size: 16px; font-variant-numeric: tabular-nums; color: #303133; }
+.readonly-stock small { color: #909399; line-height: 1.4; }
+</style>
