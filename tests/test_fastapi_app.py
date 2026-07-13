@@ -1008,6 +1008,14 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(changed.status_code, 422)
             self.assertEqual(changed.json()["detail"], "存货数量不能直接修改，请使用出入库或盘点功能")
 
+            metadata_only = {key: value for key, value in payload.items() if key != "quantity"}
+            metadata_only["remark"] = "仅更新基础资料"
+            updated = client.patch(f"/api/production/inventory-items/{created.json()['item']['id']}", json=metadata_only)
+
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["item"]["quantity"], "12")
+            self.assertEqual(updated.json()["item"]["remark"], "仅更新基础资料")
+
     def test_bom_management_crud_validates_levels_expands_and_downloads_workbook(self):
         with TemporaryDirectory() as tmpdir:
             suppliers_db = Path(tmpdir) / "suppliers.sqlite3"

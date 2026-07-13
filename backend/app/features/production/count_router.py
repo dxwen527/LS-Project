@@ -77,6 +77,10 @@ def create_inventory_count_router(
         except ValueError as exc:
             raise value_error(exc) from exc
 
+    @router.get("/inventory-count-options")
+    def count_options(_: dict[str, Any] = Depends(can("nav_production_inventory_count"))) -> dict[str, Any]:
+        return store.filter_options()
+
     @router.get("/inventory-dashboard/export")
     def export_dashboard(
         keyword: str = "",

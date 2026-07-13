@@ -13,6 +13,16 @@ class WorkbookParseResult:
     errors: list[str] = field(default_factory=list)
 
 
+def excel_text(value: Any) -> str:
+    text = str(value or "")
+    return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+
+
+def _read_excel_text(value: Any) -> str:
+    text = str(value or "").strip()
+    return text[1:] if len(text) > 1 and text[0] == "'" and text[1] in "=+-@" else text
+
+
 def _openpyxl():
     try:
         from openpyxl import Workbook, load_workbook
@@ -55,11 +65,11 @@ def build_inventory_dashboard_workbook(payload: dict[str, Any]) -> bytes:
     for row in payload["items"]:
         sheet.append(
             [
-                row["name"],
-                row["code"],
-                row["specification"],
-                row["supplier_name"],
-                row["unit"],
+                excel_text(row["name"]),
+                excel_text(row["code"]),
+                excel_text(row["specification"]),
+                excel_text(row["supplier_name"]),
+                excel_text(row["unit"]),
                 float(row["quantity"]),
                 row["last_movement_at"],
             ]
@@ -75,7 +85,7 @@ def build_count_template(count: InventoryCountRecord) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "盘点明细"
-    sheet.append(["盘点主题", count.title])
+    sheet.append(["盘点主题", excel_text(count.title)])
     sheet.append(["盘点单号", count.count_no])
     sheet.append(["盘点模式", count.mode])
     headers = ["盘点明细ID", "物料ID", "类别", "物料编码", "规格", "供应商", "单位"]
@@ -87,15 +97,15 @@ def build_count_template(count: InventoryCountRecord) -> bytes:
         row = [
             item["id"],
             item["item_id"],
-            item["item_name"],
-            item["item_code"],
-            item["item_specification"],
-            item["supplier_name"],
-            item["item_unit"],
+            excel_text(item["item_name"]),
+            excel_text(item["item_code"]),
+            excel_text(item["item_specification"]),
+            excel_text(item["supplier_name"]),
+            excel_text(item["item_unit"]),
         ]
         if count.mode == "明盘":
             row.append(float(item["snapshot_quantity"]))
-        row.extend([None, item.get("count_note", "")])
+        row.extend([None, excel_text(item.get("count_note", ""))])
         sheet.append(row)
     _style_sheet(sheet, {"A": 15, "B": 12, "C": 12, "D": 24, "E": 24, "F": 24, "G": 10, "H": 14, "I": 14, "J": 28})
     actual_column = headers.index("实盘数量") + 1
@@ -157,7 +167,7 @@ def parse_count_workbook(content: bytes, count: InventoryCountRecord) -> Workboo
             ("单位", "item_unit"),
         )
         if any(
-            str(sheet.cell(row_number, indexes[label]).value or "").strip() != str(expected_item[field] or "").strip()
+            _read_excel_text(sheet.cell(row_number, indexes[label]).value) != str(expected_item[field] or "").strip()
             for label, field in reference_pairs
         ):
             errors.append(f"第{row_number}行：物料参考信息被修改")
@@ -166,7 +176,7 @@ def parse_count_workbook(content: bytes, count: InventoryCountRecord) -> Workboo
             {
                 "item_id": item_id,
                 "actual_quantity": sheet.cell(row_number, indexes["实盘数量"]).value,
-                "count_note": sheet.cell(row_number, indexes["盘点备注"]).value or "",
+                "count_note": _read_excel_text(sheet.cell(row_number, indexes["盘点备注"]).value),
             }
         )
         try:
@@ -189,26 +199,26 @@ def build_count_result_workbook(count: InventoryCountRecord) -> bytes:
     detail = workbook.active
     detail.title = "盘点结果"
     detail.append(["盘点单号", count.count_no])
-    detail.append(["盘点主题", count.title])
+    detail.append(["盘点主题", excel_text(count.title)])
     detail.append(["状态", count.status])
     headers = ["类别", "物料编码", "规格", "供应商", "单位", "快照数量", "实盘时点账面数", "实盘数量", "差异", "盘点人", "盘点时间", "备注"]
     detail.append(headers)
     for item in count.items:
         detail.append(
             [
-                item["item_name"], item["item_code"], item["item_specification"], item["supplier_name"], item["item_unit"],
+                excel_text(item["item_name"]), excel_text(item["item_code"]), excel_text(item["item_specification"]), excel_text(item["supplier_name"]), excel_text(item["item_unit"]),
                 float(item["snapshot_quantity"]),
                 float(item["book_quantity_at_count"]) if item["book_quantity_at_count"] != "" else None,
                 float(item["actual_quantity"]) if item["actual_quantity"] != "" else None,
                 float(item["difference_quantity"]) if item["difference_quantity"] != "" else None,
-                item["counted_by_name"], item["counted_at"], item["count_note"],
+                excel_text(item["counted_by_name"]), item["counted_at"], excel_text(item["count_note"]),
             ]
         )
     _style_sheet(detail, {"A": 12, "B": 24, "C": 22, "D": 22, "E": 10, "F": 14, "G": 18, "H": 14, "I": 12, "J": 14, "K": 22, "L": 28})
     events = workbook.create_sheet("操作记录")
     events.append(["事件", "原状态", "新状态", "操作人", "时间", "备注"])
     for event in count.events:
-        events.append([event["event_type"], event["from_status"], event["to_status"], event["operator_name"], event["created_at"], event["note"]])
+        events.append([excel_text(event["event_type"]), event["from_status"], event["to_status"], excel_text(event["operator_name"]), event["created_at"], excel_text(event["note"])])
     for cell in events[1]:
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="D9EAF7")

@@ -37,6 +37,7 @@ class InventoryCountDraft:
     categories: list[str] = field(default_factory=list)
     supplier_ids: list[int] = field(default_factory=list)
     stock_status: str = "all"
+    keyword: str = ""
     remark: str = ""
 
     @classmethod
@@ -48,6 +49,7 @@ class InventoryCountDraft:
             categories=list(dict.fromkeys(str(item).strip() for item in data.get("categories", []) if str(item).strip())),
             supplier_ids=list(dict.fromkeys(_positive_int(item) for item in data.get("supplier_ids", []) if _positive_int(item))),
             stock_status=str(data.get("stock_status", "all") or "all").strip(),
+            keyword=str(data.get("keyword", "")).strip(),
             remark=str(data.get("remark", "")).strip(),
         )
 
@@ -104,6 +106,7 @@ class InventoryCountRecord:
     categories: list[str]
     supplier_ids: list[int]
     stock_status: str
+    keyword: str
     remark: str
     creator_user_id: int
     creator_name: str

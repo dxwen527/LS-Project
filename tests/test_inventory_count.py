@@ -30,6 +30,7 @@ class InventoryCountModelTest(unittest.TestCase):
                 "categories": ["LCD", "FPC"],
                 "supplier_ids": [3, 5],
                 "stock_status": "positive",
+                "keyword": "043",
                 "assignee_user_id": 8,
                 "remark": "月度抽盘",
             }
@@ -41,6 +42,7 @@ class InventoryCountModelTest(unittest.TestCase):
         self.assertEqual(draft.categories, ["LCD", "FPC"])
         self.assertEqual(draft.supplier_ids, [3, 5])
         self.assertEqual(draft.stock_status, "positive")
+        self.assertEqual(draft.keyword, "043")
 
     def test_count_draft_rejects_unknown_mode(self):
         draft = InventoryCountDraft.from_dict({"title": "7月盘点", "mode": "未知", "assignee_user_id": 8})
@@ -116,6 +118,7 @@ class InventoryCountStoreTest(unittest.TestCase):
 
     def test_start_count_freezes_filtered_scope_and_snapshot(self):
         lcd = self.create_item("LCD", "LCD-001", "12", supplier_id=1)
+        self.create_item("LCD", "LCD-OTHER", "6", supplier_id=1)
         self.create_item("FPC", "FPC-001", "8", supplier_id=2)
         draft = InventoryCountDraft.from_dict(
             {
@@ -123,6 +126,7 @@ class InventoryCountStoreTest(unittest.TestCase):
                 "mode": "明盘",
                 "categories": ["LCD"],
                 "supplier_ids": [1],
+                "keyword": "LCD-001",
                 "assignee_user_id": 8,
             }
         )
@@ -277,6 +281,16 @@ class InventoryCountLifecycleTest(InventoryCountStoreTest):
         self.assertEqual(self.inventory.get_item(item.id).quantity, "0")
         self.assertFalse(any(row.source_type == "inventory_count_item" for row in self.inventory.list_inventory_movements()))
 
+    def test_count_adjustment_movement_cannot_be_deleted(self):
+        item, count = self.start_single_item_count()
+        saved = self.counts.save_entries(count.id, 2, 8, "盘点人", [InventoryCountEntry.from_dict({"item_id": item.id, "actual_quantity": "11"})])
+        submitted = self.counts.submit_count(count.id, saved.version, 8, "盘点人")
+        self.counts.approve_count(count.id, submitted.version, 9, "审核人", "确认")
+        movement = next(row for row in self.inventory.list_inventory_movements() if row.source_type == "inventory_count_item")
+
+        with self.assertRaisesRegex(ValueError, "系统生成的库存流水不能删除"):
+            self.inventory.delete_inventory_movement(movement.id)
+
 
 class InventoryCountWorkbookTest(InventoryCountStoreTest):
     def started_count(self, mode: str = "盲盘"):
@@ -347,6 +361,31 @@ class InventoryCountWorkbookTest(InventoryCountStoreTest):
 
         self.assertEqual(dashboard_book.sheetnames, ["库存看板"])
         self.assertEqual(result_book.sheetnames, ["盘点结果", "操作记录"])
+
+    def test_exports_escape_formula_like_text(self):
+        from openpyxl import load_workbook
+
+        dashboard = {
+            "summary": {"positive_item_count": 1, "totals_by_unit": {"PCS": "1"}, "pending_count_count": 0},
+            "items": [
+                {
+                    "name": "LCD",
+                    "code": "=HYPERLINK(\"https://example.invalid\")",
+                    "specification": "+SUM(1,1)",
+                    "supplier_name": "@危险供应商",
+                    "unit": "PCS",
+                    "quantity": "1",
+                    "last_movement_at": "2026-07-12",
+                }
+            ],
+        }
+
+        sheet = load_workbook(BytesIO(build_inventory_dashboard_workbook(dashboard)))["库存看板"]
+
+        self.assertEqual(sheet["B5"].data_type, "s")
+        self.assertTrue(sheet["B5"].value.startswith("'="))
+        self.assertTrue(sheet["C5"].value.startswith("'+"))
+        self.assertTrue(sheet["D5"].value.startswith("'@"))
 
 
 class InventoryCountApiTest(unittest.TestCase):
@@ -485,6 +524,33 @@ class InventoryCountApiTest(unittest.TestCase):
 
         self.assertEqual(restricted.get("/api/production/inventory-dashboard").status_code, 403)
         self.assertEqual(restricted.post("/api/production/inventory-counts", json={}).status_code, 403)
+
+    def test_count_only_role_can_load_its_own_filter_options(self):
+        role = self.client.post("/api/accounts/roles", json={"name": "盘点专员", "is_active": True}).json()["role"]
+        self.client.put(
+            f"/api/accounts/roles/{role['id']}/permissions",
+            json={"permissions": ["nav_production_inventory_count", "action_inventory_count_create"]},
+        )
+        self.client.post(
+            "/api/accounts/users",
+            json={"username": "counter", "password": "counter-password", "name": "盘点专员", "role_id": role["id"]},
+        )
+        root = Path(self.tmpdir.name)
+        counter = TestClient(
+            create_app(
+                frontend_dist=root / "dist",
+                accounts_db_path=root / "accounts.sqlite3",
+                suppliers_db_path=root / "suppliers.sqlite3",
+                inventory_db_path=root / "inventory.sqlite3",
+            )
+        )
+        self.assertEqual(counter.post("/api/auth/login", json={"username": "counter", "password": "counter-password"}).status_code, 200)
+
+        options = counter.get("/api/production/inventory-count-options")
+
+        self.assertEqual(options.status_code, 200)
+        self.assertEqual(options.json()["categories"], ["LCD"])
+        self.assertEqual(options.json()["suppliers"][0]["company_name"], "盘点供应商")
 
 
 if __name__ == "__main__":

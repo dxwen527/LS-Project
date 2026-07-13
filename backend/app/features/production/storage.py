@@ -422,7 +422,7 @@ class InventoryStore:
 
     def _insert_inventory_movement(self, conn: sqlite3.Connection, movement: InventoryMovement) -> int:
         movement.validate_required()
-        item = self._get_item_row(conn, movement.item_id)
+        item = self._get_item_row(conn, movement.item_id, for_update=True)
         if item is None:
             raise ValueError("存货不存在")
         change_quantity, before_quantity, after_quantity = movement.apply_to(str(item["quantity"]))
@@ -469,6 +469,8 @@ class InventoryStore:
             movement = self._get_inventory_movement_row(conn, movement_id)
             if movement is None:
                 return False
+            if movement["source_type"]:
+                raise ValueError("系统生成的库存流水不能删除")
             latest = conn.execute("SELECT id FROM inventory_movements ORDER BY id DESC LIMIT 1").fetchone()
             if latest is not None and int(latest["id"]) != movement_id:
                 raise ValueError("只能删除最新一条出入库流水")
@@ -795,12 +797,14 @@ class InventoryStore:
             """
         )
 
-    def _get_item_row(self, conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
+    def _get_item_row(self, conn: sqlite3.Connection, item_id: int, for_update: bool = False) -> sqlite3.Row | None:
+        lock = " FOR UPDATE" if for_update and self.database.backend == "mysql" else ""
         return conn.execute(
-            """
+            f"""
             SELECT id, created_at, name, code, specification, supplier_id, supplier_name, unit, quantity, remark
             FROM inventory_items
             WHERE id = ?
+            {lock}
             """,
             (item_id,),
         ).fetchone()

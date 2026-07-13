@@ -6,7 +6,7 @@
 
 **Architecture:** Keep item master data and ordinary movements in the existing production module, while adding focused count models, storage, workbook, and router files. The count store uses the same inventory database and owns each count transaction so snapshot calculation, optimistic locking, stock updates, source-linked movements, and status changes remain atomic. The Vue production area gains one `counts` view composed of dashboard, count-list, and count-detail components.
 
-**Tech Stack:** Python 3, FastAPI, SQLite/MySQL compatibility layer, `decimal.Decimal`, openpyxl, Vue 3, TypeScript, Element Plus, unittest, Vite, Docker Compose.
+**Tech Stack:** Python 3, FastAPI, MySQL/InnoDB production storage, SQLite test fixtures only, `decimal.Decimal`, openpyxl, Vue 3, TypeScript, Element Plus, unittest, Vite, Docker Compose.
 
 ---
 
@@ -95,7 +95,7 @@ git commit -m "feat: make inventory quantity changes traceable"
 
 - [ ] **Step 1: Write failing model and schema tests**
 
-Cover accepted modes/statuses, non-negative actual quantities, required uncounted reasons, generated `PDYYYYMMDDNNNN` numbers, unique `(count_id, item_id)`, and SQLite/MySQL-compatible initialization. Use a temporary SQLite file for executable tests.
+Cover accepted modes/statuses, non-negative actual quantities, required uncounted reasons, generated `PDYYYYMMDDNNNN` numbers, unique `(count_id, item_id)`, explicit MySQL/InnoDB DDL, and lightweight SQLite fixture initialization. Use a temporary SQLite file only for executable unit tests; production behavior is defined by MySQL.
 
 ```python
 count = InventoryCountDraft.from_dict({"title": "7月盘点", "mode": "盲盘", "category_ids": ["LCD"], "supplier_ids": [3], "assignee_user_id": 8})

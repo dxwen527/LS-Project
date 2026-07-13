@@ -23,6 +23,7 @@ MYSQL_COUNT_SCHEMA = (
         categories_json TEXT NOT NULL,
         supplier_ids_json TEXT NOT NULL,
         stock_status VARCHAR(16) NOT NULL DEFAULT 'all',
+        keyword VARCHAR(255) NOT NULL DEFAULT '',
         remark VARCHAR(1024) NOT NULL DEFAULT '',
         creator_user_id BIGINT UNSIGNED NOT NULL,
         creator_name VARCHAR(255) NOT NULL,
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS inventory_counts (
     categories_json TEXT NOT NULL,
     supplier_ids_json TEXT NOT NULL,
     stock_status TEXT NOT NULL DEFAULT 'all',
+    keyword TEXT NOT NULL DEFAULT '',
     remark TEXT NOT NULL DEFAULT '',
     creator_user_id INTEGER NOT NULL,
     creator_name TEXT NOT NULL,
@@ -234,6 +236,17 @@ class InventoryCountStore:
             },
         }
 
+    def filter_options(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            categories = [row["name"] for row in conn.execute("SELECT DISTINCT name FROM inventory_items ORDER BY name").fetchall()]
+            suppliers = [
+                {"id": int(row["supplier_id"]), "company_name": row["supplier_name"]}
+                for row in conn.execute(
+                    "SELECT supplier_id, MAX(supplier_name) AS supplier_name FROM inventory_items GROUP BY supplier_id ORDER BY supplier_name"
+                ).fetchall()
+            ]
+        return {"categories": categories, "suppliers": suppliers}
+
     def create_count(
         self,
         draft: InventoryCountDraft,
@@ -255,9 +268,9 @@ class InventoryCountStore:
             cursor = conn.execute(
                 """
                 INSERT INTO inventory_counts (
-                    count_no, title, mode, status, version, categories_json, supplier_ids_json, stock_status,
+                    count_no, title, mode, status, version, categories_json, supplier_ids_json, stock_status, keyword,
                     remark, creator_user_id, creator_name, assignee_user_id, assignee_name, created_at
-                ) VALUES (?, ?, ?, '草稿', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, '草稿', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     count_no,
@@ -266,6 +279,7 @@ class InventoryCountStore:
                     json.dumps(draft.categories, ensure_ascii=False),
                     json.dumps(draft.supplier_ids),
                     draft.stock_status,
+                    draft.keyword,
                     draft.remark,
                     creator_user_id,
                     creator_name,
@@ -319,6 +333,10 @@ class InventoryCountStore:
             if supplier_ids:
                 conditions.append(f"supplier_id IN ({','.join('?' for _ in supplier_ids)})")
                 params.extend(supplier_ids)
+            if count["keyword"]:
+                value = f"%{count['keyword']}%"
+                conditions.append("(name LIKE ? OR code LIKE ? OR specification LIKE ? OR supplier_name LIKE ?)")
+                params.extend([value, value, value, value])
             quantity = "CAST(quantity AS DECIMAL(30, 6))" if self.database.backend == "mysql" else "CAST(quantity AS REAL)"
             if count["stock_status"] == "positive":
                 conditions.append(f"{quantity} > 0")
@@ -669,6 +687,7 @@ class InventoryCountStore:
             categories=json.loads(row["categories_json"] or "[]"),
             supplier_ids=json.loads(row["supplier_ids_json"] or "[]"),
             stock_status=row["stock_status"],
+            keyword=row["keyword"],
             remark=row["remark"],
             creator_user_id=int(row["creator_user_id"]),
             creator_name=row["creator_name"],
