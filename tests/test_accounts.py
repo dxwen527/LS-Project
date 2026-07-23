@@ -137,6 +137,12 @@ class AccountAuthenticationTest(unittest.TestCase):
             reconciliation = next(item for item in catalog if item["codename"] == "nav_reconciliation")
             self.assertEqual(reconciliation["name"], "供应商管理")
             self.assertEqual(reconciliation["group"], "采购管理")
+            purchase = next(item for item in catalog if item["codename"] == "nav_purchase_orders")
+            self.assertEqual(purchase["name"], "物料采购")
+            self.assertEqual(purchase["group"], "采购管理")
+            purchase_save = next(item for item in catalog if item["codename"] == "action_purchase_order_save")
+            self.assertEqual(purchase_save["name"], "保存物料采购单")
+            self.assertEqual(purchase_save["group"], "物料采购")
 
             role_id = admin.post("/api/accounts/roles", json={"name": "供应商查看", "is_active": True}).json()["role"]["id"]
             admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_contract_history"]})

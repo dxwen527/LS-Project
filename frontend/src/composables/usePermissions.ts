@@ -21,3 +21,7 @@ export function firstAccessibleProductionView(user: AccountUser | null): 'invent
   if (canAccess(user, 'nav_production_movements')) return 'movements';
   return 'counts';
 }
+
+export function firstAccessiblePurchaseView(user: AccountUser | null): 'orders' | 'suppliers' {
+  return canAccess(user, 'nav_purchase_orders') ? 'orders' : 'suppliers';
+}

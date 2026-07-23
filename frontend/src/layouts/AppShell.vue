@@ -21,9 +21,10 @@
           <el-menu-item v-if="can('nav_contract_new')" index="contract:new">新建加工单</el-menu-item>
           <el-menu-item v-if="can('nav_contract_history')" index="contract:history">历史加工单</el-menu-item>
         </el-sub-menu>
-        <el-sub-menu v-if="can('nav_reconciliation')" index="reconciliation">
+        <el-sub-menu v-if="showPurchase" index="purchase">
           <template #title><el-icon><DataAnalysis /></el-icon><span>采购管理</span></template>
-          <el-menu-item index="reconciliation:suppliers">供应商管理</el-menu-item>
+          <el-menu-item v-if="can('nav_purchase_orders')" index="purchase:orders">物料采购</el-menu-item>
+          <el-menu-item v-if="can('nav_reconciliation')" index="purchase:suppliers">供应商管理</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="showProduction" index="production">
           <template #title><el-icon><Box /></el-icon><span>生产管理</span></template>
@@ -75,40 +76,43 @@ import { canAccess } from '../composables/usePermissions';
 
 const props = defineProps<{
   user: AccountUser;
-  activeModule: 'contract' | 'reconciliation' | 'production' | 'accounts';
+  activeModule: 'contract' | 'purchase' | 'production' | 'accounts';
   contractView: 'new' | 'history';
+  purchaseView: 'orders' | 'suppliers';
   productionView: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts';
   accountView: 'users' | 'roles' | 'permissions';
 }>();
 
 const emit = defineEmits<{
   navigateContract: [view: 'new' | 'history'];
-  navigateReconciliation: [];
+  navigatePurchase: [view: 'orders' | 'suppliers'];
   navigateProduction: [view: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts'];
   navigateAccount: [view: 'users' | 'roles' | 'permissions'];
   logout: [];
 }>();
 
 const showContracts = computed(() => can('nav_contract_new') || can('nav_contract_history'));
+const showPurchase = computed(() => can('nav_purchase_orders') || can('nav_reconciliation'));
 const showProduction = computed(() => can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_inventory_count'));
 const showAccounts = computed(() => can('nav_accounts_users') || can('nav_accounts_roles') || can('nav_accounts_permissions'));
 const activeKey = computed(() => {
   if (props.activeModule === 'contract') return `contract:${props.contractView}`;
+  if (props.activeModule === 'purchase') return `purchase:${props.purchaseView}`;
   if (props.activeModule === 'production') return `production:${props.productionView}`;
   if (props.activeModule === 'accounts') return `accounts:${props.accountView}`;
-  return 'reconciliation:suppliers';
+  return 'accounts:users';
 });
 
 const title = computed(() => {
   if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建加工单' : '历史加工单';
-  if (props.activeModule === 'reconciliation') return '供应商管理';
+  if (props.activeModule === 'purchase') return props.purchaseView === 'orders' ? '物料采购' : '供应商管理';
   if (props.activeModule === 'production') return ({ inventory: '存货明细', bom: 'BOM管理', samples: '样品登记', movements: '出入库管理', counts: '库存盘点' } as const)[props.productionView];
   return ({ users: '用户管理', roles: '角色管理', permissions: '权限管理' } as const)[props.accountView];
 });
 
 const subtitle = computed(() => {
   if (props.activeModule === 'contract') return props.contractView === 'new' ? '录入加工明细并生成供应商 Word。' : '编辑、盖章并覆盖保存已生成 Word。';
-  if (props.activeModule === 'reconciliation') return '维护供应商公司、联系人、税号和账户信息。';
+  if (props.activeModule === 'purchase') return props.purchaseView === 'orders' ? '生成、编辑并下载物料采购订单。' : '维护供应商公司、联系人、税号和账户信息。';
   if (props.activeModule === 'production') {
     return ({
       inventory: '维护物料存货资料和库存数量。',
@@ -128,7 +132,8 @@ function can(permission: string): boolean {
 function handleSelect(index: string): void {
   if (index === 'contract:new') emit('navigateContract', 'new');
   if (index === 'contract:history') emit('navigateContract', 'history');
-  if (index === 'reconciliation:suppliers') emit('navigateReconciliation');
+  if (index === 'purchase:orders') emit('navigatePurchase', 'orders');
+  if (index === 'purchase:suppliers') emit('navigatePurchase', 'suppliers');
   if (index === 'production:inventory') emit('navigateProduction', 'inventory');
   if (index === 'production:bom') emit('navigateProduction', 'bom');
   if (index === 'production:samples') emit('navigateProduction', 'samples');

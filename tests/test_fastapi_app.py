@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.features.contracts.models import BUYER_INFO, SUPPLIER_INFO, GeneratedFiles, LineItem, OrderDraft, OrderHeader, OrderRecord
 from backend.app.features.contracts.storage import OrderStore
+from backend.app.features.purchase_orders.storage import PurchaseOrderStore
 from backend.app.main import create_app
 
 
@@ -904,6 +905,138 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(deleted.status_code, 200)
             self.assertEqual(deleted.json(), {"ok": True})
             self.assertEqual(client.get("/api/production/inventory-items").json()["items"], [])
+
+    def test_purchase_order_defaults_supplier_endpoint_and_generate_flow(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            purchase_store = PurchaseOrderStore(Path(tmpdir) / "purchase.sqlite3")
+            output_dir = Path(tmpdir) / "generated"
+            with patch("backend.app.features.purchase_orders.router.OUTPUT_DIR", output_dir), patch("backend.app.features.contracts.router.OUTPUT_DIR", output_dir):
+                admin = TestClient(
+                    create_app(
+                        frontend_dist=Path(tmpdir) / "dist",
+                        suppliers_db_path=suppliers_db,
+                        purchase_order_store=purchase_store,
+                    )
+                )
+                self._login(admin)
+                supplier = admin.post(
+                    "/api/reconciliation/suppliers",
+                    json={
+                        "company_name": "深圳测试供应商",
+                        "contact_name": "张三",
+                        "phone": "13800000000",
+                        "address": "深圳市宝安区",
+                    },
+                ).json()["supplier"]
+
+                defaults = admin.get("/api/purchase-orders/defaults?business_date=2026-07-23")
+                self.assertEqual(defaults.status_code, 200)
+                self.assertEqual(defaults.json()["draft"]["order_number"], "LS20260723001")
+                self.assertEqual(defaults.json()["buyer"]["phone"], "18928414874")
+
+                preview = admin.post("/api/purchase-orders/preview", json={"draft": self._purchase_payload(supplier["id"])})
+                self.assertEqual(preview.status_code, 200)
+                self.assertIn("preview-purchase-LS20260723001", preview.json()["generated_files"]["docx"])
+                self.assertEqual(purchase_store.list_orders(), [])
+
+                forged = self._purchase_payload(supplier["id"])
+                forged["buyer"] = {"company_name": "伪造公司"}
+                generated = admin.post("/api/purchase-orders/generate", json={"draft": forged})
+                self.assertEqual(generated.status_code, 200)
+                payload = generated.json()
+                self.assertEqual(payload["record"]["generated_files"]["docx"], "/downloads/purchase-LS20260723001.docx")
+                self.assertEqual(payload["draft"]["total_amount"], "4500.00")
+                self.assertNotIn("伪造公司", Document(output_dir / "purchase-LS20260723001.docx").paragraphs[6].text)
+
+                detail = admin.get(f"/api/purchase-orders/{payload['record']['id']}")
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(detail.json()["draft"]["line_items"][0]["amount"], "4500.00")
+                self.assertEqual(detail.json()["supplier"]["company_name"], "深圳测试供应商")
+
+                updated_draft = detail.json()["draft"]
+                updated_draft["remark"] = "覆盖后的备注"
+                updated = admin.post(f"/api/purchase-orders/{payload['record']['id']}/save-word", json={"draft": updated_draft})
+                self.assertEqual(updated.status_code, 200)
+                self.assertEqual(updated.json()["record"]["generated_files"]["docx"], "/downloads/purchase-LS20260723001.docx")
+                self.assertEqual(admin.get("/downloads/purchase-LS20260723001.docx").status_code, 200)
+
+    def test_purchase_order_permissions_and_validation_errors(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            accounts_db = Path(tmpdir) / "accounts.sqlite3"
+            purchase_store = PurchaseOrderStore(Path(tmpdir) / "purchase.sqlite3")
+            admin = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    accounts_db_path=accounts_db,
+                    suppliers_db_path=suppliers_db,
+                    purchase_order_store=purchase_store,
+                )
+            )
+            self._login(admin)
+            supplier = admin.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "采购专用供应商",
+                    "contact_name": "李四",
+                    "phone": "13900000000",
+                    "address": "深圳市龙岗区",
+                },
+            ).json()["supplier"]
+            role_id = admin.post("/api/accounts/roles", json={"name": "采购只读", "is_active": True}).json()["role"]["id"]
+            admin.put(f"/api/accounts/roles/{role_id}/permissions", json={"permissions": ["nav_purchase_orders"]})
+            admin.post(
+                "/api/accounts/users",
+                json={"username": "purchase_reader", "password": "purchase-password", "name": "采购只读", "role_id": role_id},
+            )
+
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    accounts_db_path=accounts_db,
+                    suppliers_db_path=suppliers_db,
+                    purchase_order_store=purchase_store,
+                )
+            )
+            self.assertEqual(client.post("/api/auth/login", json={"username": "purchase_reader", "password": "purchase-password"}).status_code, 200)
+            self.assertEqual(client.get("/api/purchase-orders/suppliers").status_code, 200)
+            self.assertEqual(client.get("/api/reconciliation/suppliers").status_code, 403)
+            self.assertEqual(client.post("/api/purchase-orders/generate", json={"draft": self._purchase_payload(supplier["id"])}).status_code, 403)
+
+            bad_supplier = admin.post("/api/purchase-orders/generate", json={"draft": self._purchase_payload(999)})
+            self.assertEqual(bad_supplier.status_code, 422)
+            self.assertEqual(bad_supplier.json()["error"], "供应商不存在")
+            four_lines = self._purchase_payload(supplier["id"])
+            four_lines["line_items"] = four_lines["line_items"] * 4
+            self.assertEqual(admin.post("/api/purchase-orders/generate", json={"draft": four_lines}).status_code, 422)
+            self.assertEqual(admin.post("/api/purchase-orders/generate", json={"draft": self._purchase_payload(supplier["id"])}).status_code, 200)
+            duplicate = admin.post("/api/purchase-orders/generate", json={"draft": self._purchase_payload(supplier["id"])})
+            self.assertEqual(duplicate.status_code, 422)
+            self.assertEqual(duplicate.json()["error"], "采购订单编号已存在")
+
+    def _purchase_payload(self, supplier_id: int) -> dict:
+        return {
+            "order_number": "LS20260723001",
+            "supplier_id": supplier_id,
+            "buyer_signature": "戴晓文",
+            "buyer_signature_date": "2026-07-23",
+            "supplier_signature_date": "2026-07-23",
+            "remark": "采购备注",
+            "attention": "注意到货品质",
+            "line_items": [
+                {
+                    "product_name": "LC30008SHI",
+                    "description": "CDX30005A-BL",
+                    "unit": "PCS",
+                    "quantity": "3000",
+                    "unit_price": "1.5",
+                    "amount": "1",
+                    "delivery_date": "2026-08-01",
+                }
+            ],
+            "total_amount": "1",
+        }
 
     def test_sample_suppliers_store_ids_and_validate_associations(self):
         with TemporaryDirectory() as tmpdir:

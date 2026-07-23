@@ -9,16 +9,18 @@
     :user="user"
     :active-module="activeModule"
     :contract-view="contractView"
+    :purchase-view="purchaseView"
     :production-view="productionView"
     :account-view="accountView"
     @navigate-contract="openContract"
-    @navigate-reconciliation="activeModule = 'reconciliation'"
+    @navigate-purchase="openPurchase"
     @navigate-production="openProduction"
     @navigate-account="openAccount"
     @logout="logout"
   >
     <ContractLayout v-if="activeModule === 'contract'" :view="contractView" @view-change="openContract" />
-    <ReconciliationView v-else-if="activeModule === 'reconciliation'" />
+    <MaterialPurchaseView v-else-if="activeModule === 'purchase' && purchaseView === 'orders'" />
+    <ReconciliationView v-else-if="activeModule === 'purchase' && purchaseView === 'suppliers'" />
     <ProductionLayout v-else-if="activeModule === 'production'" :view="productionView" :user="user" />
     <AccountLayout v-else :view="accountView" />
   </AppShell>
@@ -29,17 +31,19 @@ import { Loading } from '@element-plus/icons-vue';
 import { ref, watch } from 'vue';
 import type { AccountUser } from './api/accounts';
 import { useAuth } from './composables/useAuth';
-import { canAccess, firstAccessibleAccountView, firstAccessibleContractView, firstAccessibleProductionView } from './composables/usePermissions';
+import { canAccess, firstAccessibleAccountView, firstAccessibleContractView, firstAccessibleProductionView, firstAccessiblePurchaseView } from './composables/usePermissions';
 import AppShell from './layouts/AppShell.vue';
 import AccountLayout from './components/AccountLayout.vue';
 import ContractLayout from './components/ContractLayout.vue';
 import ProductionLayout from './components/ProductionLayout.vue';
 import LoginView from './views/auth/LoginView.vue';
+import MaterialPurchaseView from './views/purchase/MaterialPurchaseView.vue';
 import ReconciliationView from './views/reconciliation/ReconciliationView.vue';
 
 const { user, checking, setUser, logout } = useAuth();
-const activeModule = ref<'contract' | 'reconciliation' | 'production' | 'accounts'>('contract');
+const activeModule = ref<'contract' | 'purchase' | 'production' | 'accounts'>('contract');
 const contractView = ref<'new' | 'history'>('new');
+const purchaseView = ref<'orders' | 'suppliers'>('orders');
 const productionView = ref<'inventory' | 'bom' | 'samples' | 'movements' | 'counts'>('inventory');
 const accountView = ref<'users' | 'roles' | 'permissions'>('users');
 
@@ -60,6 +64,13 @@ function openAccount(view: 'users' | 'roles' | 'permissions'): void {
   accountView.value = view;
 }
 
+function openPurchase(view: 'orders' | 'suppliers'): void {
+  const permission = { orders: 'nav_purchase_orders', suppliers: 'nav_reconciliation' }[view];
+  if (!can(permission)) return;
+  activeModule.value = 'purchase';
+  purchaseView.value = view;
+}
+
 function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts'): void {
   const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom', samples: 'nav_production_samples', movements: 'nav_production_movements', counts: 'nav_production_inventory_count' }[view];
   if (!can(permission)) return;
@@ -69,7 +80,7 @@ function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'c
 
 function selectLanding(): void {
   if (can('nav_contract_new') || can('nav_contract_history')) openContract(firstAccessibleContractView(user.value));
-  else if (can('nav_reconciliation')) activeModule.value = 'reconciliation';
+  else if (can('nav_purchase_orders') || can('nav_reconciliation')) openPurchase(firstAccessiblePurchaseView(user.value));
   else if (can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_inventory_count')) openProduction(firstAccessibleProductionView(user.value));
   else openAccount(firstAccessibleAccountView(user.value));
 }
