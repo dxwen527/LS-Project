@@ -10,14 +10,14 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
       <el-table :data="pageItems" border stripe style="margin-top: 12px">
-        <el-table-column prop="company_name" label="公司名" min-width="190" show-overflow-tooltip />
+        <el-table-column prop="company_name" label="公司名" width="210" show-overflow-tooltip />
         <el-table-column prop="contact_name" label="联系人" width="120" show-overflow-tooltip />
         <el-table-column prop="phone" label="联系电话" width="150" show-overflow-tooltip />
-        <el-table-column prop="address" label="地址" min-width="220" show-overflow-tooltip />
-        <el-table-column label="税号" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.tax_number) }}</template></el-table-column>
-        <el-table-column label="公司账户号码" min-width="170" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.account_number) }}</template></el-table-column>
-        <el-table-column label="开户行" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.bank_branch) }}</template></el-table-column>
-        <el-table-column label="操作" width="170" align="center">
+        <el-table-column prop="address" label="地址" width="260" show-overflow-tooltip />
+        <el-table-column label="税号" width="150" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.tax_number) }}</template></el-table-column>
+        <el-table-column label="公司账户号码" width="180" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.account_number) }}</template></el-table-column>
+        <el-table-column label="开户行" width="180" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.bank_branch) }}</template></el-table-column>
+        <el-table-column label="操作" width="160" align="center" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="openEdit(row)">编辑</el-button>
             <el-button size="small" type="danger" @click="remove(row)">删除</el-button>

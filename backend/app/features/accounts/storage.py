@@ -49,6 +49,8 @@ PERMISSION_CATALOG = [
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]
+SESSION_DURATION = timedelta(days=7)
+SESSION_MAX_AGE_SECONDS = int(SESSION_DURATION.total_seconds())
 
 
 class AccountStore:
@@ -195,7 +197,7 @@ class AccountStore:
             connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (_now(),))
             connection.execute(
                 "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-                (_token_hash(token), user_id, (_utc_now() + timedelta(hours=8)).isoformat()),
+                (_token_hash(token), user_id, (_utc_now() + SESSION_DURATION).isoformat()),
             )
         return token
 

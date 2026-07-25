@@ -11,13 +11,13 @@
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
       <el-table :data="pageItems" border stripe style="margin-top: 12px">
         <el-table-column prop="name" label="存货名称" width="110" show-overflow-tooltip />
-        <el-table-column prop="code" label="存货编码" min-width="190" show-overflow-tooltip />
-        <el-table-column label="存货规格" min-width="210" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.specification) }}</template></el-table-column>
-        <el-table-column prop="supplier_name" label="供应商" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="code" label="存货编码" width="180" show-overflow-tooltip />
+        <el-table-column label="存货规格" width="220" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.specification) }}</template></el-table-column>
+        <el-table-column prop="supplier_name" label="供应商" width="210" show-overflow-tooltip />
         <el-table-column prop="unit" label="单位" width="72" show-overflow-tooltip />
         <el-table-column prop="quantity" label="存货数量" width="96" align="right" show-overflow-tooltip />
-        <el-table-column label="备注" min-width="200" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.remark) }}</template></el-table-column>
-        <el-table-column v-if="canSave || canDelete" label="操作" width="170" align="center">
+        <el-table-column label="备注" width="220" show-overflow-tooltip><template #default="{ row }">{{ optionalText(row.remark) }}</template></el-table-column>
+        <el-table-column v-if="canSave || canDelete" label="操作" width="160" align="center" fixed="right">
           <template #default="{ row }">
             <el-button v-if="canSave" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button v-if="canDelete" size="small" type="danger" @click="remove(row)">删除</el-button>

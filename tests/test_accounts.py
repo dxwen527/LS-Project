@@ -1,5 +1,7 @@
 import os
+import sqlite3
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -68,6 +70,21 @@ class AccountAuthenticationTest(unittest.TestCase):
 
             self.assertEqual(profile.status_code, 200)
             self.assertTrue(profile.json()["user"]["is_superuser"])
+
+    def test_login_session_lasts_one_week(self):
+        with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):
+            accounts_db = Path(tmpdir) / "accounts.sqlite3"
+            client = TestClient(create_app(frontend_dist=Path(tmpdir) / "dist", accounts_db_path=accounts_db))
+
+            login = client.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"})
+
+            self.assertEqual(login.status_code, 200)
+            self.assertIn("Max-Age=604800", login.headers["set-cookie"])
+            with sqlite3.connect(accounts_db) as connection:
+                expires_at = connection.execute("SELECT expires_at FROM sessions").fetchone()[0]
+            remaining = datetime.fromisoformat(expires_at) - datetime.now(timezone.utc)
+            self.assertGreater(remaining.total_seconds(), 6 * 24 * 60 * 60)
+            self.assertLessEqual(remaining.total_seconds(), 7 * 24 * 60 * 60)
 
     def test_account_management_requires_login_and_persists_users_roles_and_permissions(self):
         with TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"INITIAL_ADMIN_PASSWORD": "test-admin-password"}):

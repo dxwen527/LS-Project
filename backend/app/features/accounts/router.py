@@ -5,7 +5,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Body, Cookie, Depends, HTTPException, Response
 
-from .storage import AccountStore, PERMISSION_CATALOG
+from .storage import AccountStore, PERMISSION_CATALOG, SESSION_MAX_AGE_SECONDS
 
 
 SESSION_COOKIE = "ls_session"
@@ -43,7 +43,7 @@ def create_account_router(store: AccountStore) -> tuple[APIRouter, Callable[[str
             raise HTTPException(status_code=400, detail="账号或密码不正确")
         token = store.create_session(user["id"])
         response.set_cookie(
-            key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=8 * 60 * 60,
+            key=SESSION_COOKIE, value=token, httponly=True, samesite="lax", max_age=SESSION_MAX_AGE_SECONDS,
             secure=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true", path="/",
         )
         return {"user": user}
