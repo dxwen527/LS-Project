@@ -2,7 +2,7 @@
   <AuthLayout>
     <el-card class="login-card" shadow="always">
       <div class="login-brand">
-        <span class="brand-mark">LS</span>
+        <span class="brand-mark" aria-hidden="true"><img :src="logoMark" alt="" /></span>
         <div>
           <strong>隆深业务管理系统</strong>
           <div class="muted">Business Console</div>
@@ -28,6 +28,7 @@
 import { ref } from 'vue';
 import AuthLayout from '../../layouts/AuthLayout.vue';
 import { accountsApi, type AccountUser } from '../../api/accounts';
+import logoMark from '../../assets/longshen-logo-mark.png';
 
 const emit = defineEmits<{ 'logged-in': [user: AccountUser] }>();
 const username = ref('admin');

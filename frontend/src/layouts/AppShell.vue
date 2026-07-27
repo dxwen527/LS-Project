@@ -2,7 +2,7 @@
   <el-container class="app-shell">
     <el-aside class="app-aside" width="248px">
       <div class="side-brand">
-        <span class="brand-mark">LS</span>
+        <span class="brand-mark" aria-hidden="true"><img :src="logoMark" alt="" /></span>
         <div>
           <strong>隆深业务管理系统</strong>
           <small>Business Console</small>
@@ -73,6 +73,7 @@ import { computed } from 'vue';
 import { ArrowDown, Box, DataAnalysis, Document, Setting } from '@element-plus/icons-vue';
 import type { AccountUser } from '../api/accounts';
 import { canAccess } from '../composables/usePermissions';
+import logoMark from '../assets/longshen-logo-mark.png';
 
 const props = defineProps<{
   user: AccountUser;
