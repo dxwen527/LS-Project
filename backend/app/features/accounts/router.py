@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Body, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Cookie, Depends, HTTPException, Query, Response
 
 from .storage import AccountStore, PERMISSION_CATALOG, SESSION_MAX_AGE_SECONDS
+from ...shared.pagination import paginated_payload
 
 
 SESSION_COOKIE = "ls_session"
@@ -59,8 +60,14 @@ def create_account_router(store: AccountStore) -> tuple[APIRouter, Callable[[str
         return {"user": user}
 
     @router.get("/accounts/users")
-    def list_users(_: dict[str, Any] = Depends(require_permission("nav_accounts_users"))) -> dict[str, Any]:
-        return {"items": store.list_users()}
+    def list_users(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        _: dict[str, Any] = Depends(require_permission("nav_accounts_users")),
+    ) -> dict[str, Any]:
+        items, total = store.list_users_page(page=page, page_size=page_size, query=q)
+        return paginated_payload(items, total, page, page_size)
 
     @router.post("/accounts/users")
     def create_user(payload: dict = Body(...), _: dict[str, Any] = Depends(require_permission("action_users_save"))) -> dict[str, Any]:
@@ -101,8 +108,17 @@ def create_account_router(store: AccountStore) -> tuple[APIRouter, Callable[[str
         return {"ok": True}
 
     @router.get("/accounts/roles")
-    def list_roles(_: dict[str, Any] = Depends(require_permission("nav_accounts_roles"))) -> dict[str, Any]:
-        return {"items": store.list_roles()}
+    def list_roles(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        all: bool = False,
+        _: dict[str, Any] = Depends(require_permission("nav_accounts_roles")),
+    ) -> dict[str, Any]:
+        if all:
+            return {"items": store.list_roles()}
+        items, total = store.list_roles_page(page=page, page_size=page_size, query=q)
+        return paginated_payload(items, total, page, page_size)
 
     @router.post("/accounts/roles")
     def create_role(payload: dict = Body(...), _: dict[str, Any] = Depends(require_permission("action_roles_save"))) -> dict[str, Any]:

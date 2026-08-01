@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
+from ...shared.pagination import normalized_page
 
 
 PERMISSION_CATALOG = [
@@ -226,6 +227,24 @@ class AccountStore:
             rows = connection.execute("SELECT * FROM users ORDER BY id DESC").fetchall()
         return [self._public_user(row) for row in rows]
 
+    def list_users_page(self, page: int = 1, page_size: int = 50, query: str = "") -> tuple[list[dict[str, Any]], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[str] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append("(username LIKE ? OR name LIKE ? OR phone LIKE ? OR email LIKE ?)")
+            params.extend([like, like, like, like])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as connection:
+            total_row = connection.execute(f"SELECT COUNT(*) AS total FROM users {where}", params).fetchone()
+            rows = connection.execute(
+                f"SELECT * FROM users {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*params, page_size, offset],
+            ).fetchall()
+        return [self._public_user(row) for row in rows], int(total_row["total"] if total_row else 0)
+
     def list_active_user_summaries(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(
@@ -298,6 +317,22 @@ class AccountStore:
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM roles ORDER BY id ASC").fetchall()
         return [self._public_role(row) for row in rows]
+
+    def list_roles_page(self, page: int = 1, page_size: int = 50, query: str = "") -> tuple[list[dict[str, Any]], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        params: list[str] = []
+        where = ""
+        keyword = query.strip()
+        if keyword:
+            where = "WHERE name LIKE ?"
+            params.append(f"%{keyword}%")
+        with self._connect() as connection:
+            total_row = connection.execute(f"SELECT COUNT(*) AS total FROM roles {where}", params).fetchone()
+            rows = connection.execute(
+                f"SELECT * FROM roles {where} ORDER BY id ASC LIMIT ? OFFSET ?",
+                [*params, page_size, offset],
+            ).fetchall()
+        return [self._public_role(row) for row in rows], int(total_row["total"] if total_row else 0)
 
     def create_role(self, name: str, is_active: bool) -> dict[str, Any]:
         try:

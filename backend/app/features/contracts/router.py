@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse
 
 from ...core.paths import ATTACHMENT_DIR, DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX
@@ -25,7 +25,12 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
     can = require_permission or (lambda _: lambda: None)
 
     @module_router.get("/orders")
-    def list_orders(user: dict[str, Any] = Depends(can("nav_contract_history"))) -> dict:
+    def list_orders(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        user: dict[str, Any] = Depends(can("nav_contract_history")),
+    ) -> dict:
         include_customer = _has_permission(user, "action_contract_view_customer")
         include_amount = _has_permission(user, "action_contract_view_amount")
         restricted_fields = []
@@ -33,8 +38,14 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
             restricted_fields.append("customer_name")
         if not include_amount:
             restricted_fields.append("total_amount")
+        records, total = contract_store.list_orders_page(page=page, page_size=page_size, query=q)
+        payloads = [record.to_dict(include_customer=include_customer, include_amount=include_amount) for record in records]
         return {
-            "orders": [record.to_dict(include_customer=include_customer, include_amount=include_amount) for record in contract_store.list_orders()],
+            "orders": payloads,
+            "items": payloads,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
             "restricted_fields": restricted_fields,
         }
 

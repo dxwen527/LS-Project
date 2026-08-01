@@ -3,7 +3,7 @@
     <el-card shadow="never">
       <div class="history-toolbar">
         <div class="toolbar-left">
-          <el-tag>订单 {{ filteredOrders.length }} / {{ orders.length }}</el-tag>
+          <el-tag>订单 {{ orders.length }} / {{ totalOrders }}</el-tag>
           <span class="muted">最近创建：{{ latestCreated || '暂无' }}</span>
         </div>
         <div class="toolbar-right">
@@ -37,12 +37,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filteredOrders.length"
+        v-if="totalOrders"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filteredOrders.length"
+        :total="totalOrders"
         v-model:current-page="currentPage"
+        @current-change="loadOrders"
       />
     </el-card>
 
@@ -151,6 +152,7 @@ const applyBuyerStamp = ref(true);
 const isFinalizing = ref(false);
 const currentPage = ref(1);
 const pageSize = 15;
+const totalOrders = ref(0);
 const bomDialogOpen = ref(false);
 const bomOrder = ref<OrderRecord | null>(null);
 const attachmentDialogOpen = ref(false);
@@ -159,17 +161,15 @@ const attachments = ref<OrderAttachment[]>([]);
 const isUploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
-const filteredOrders = computed(() => {
-  const keyword = query.value.toLowerCase();
-  if (!keyword) return orders.value;
-  return orders.value.filter((order) =>
-    `${displayOrderName(order)} ${order.source_pdf} ${order.order_number} ${order.product_model} ${order.customer_name}`.toLowerCase().includes(keyword)
-  );
-});
 const latestCreated = computed(() => orders.value[0]?.created_at || '');
-const paginatedOrders = computed(() => filteredOrders.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize));
+const paginatedOrders = computed(() => orders.value);
 
-watch(query, () => { currentPage.value = 1; });
+let queryTimer = 0;
+watch(query, () => {
+  currentPage.value = 1;
+  window.clearTimeout(queryTimer);
+  queryTimer = window.setTimeout(() => { void loadOrders(); }, 250);
+});
 
 function normalizeDraftDates(current: OrderDraft): OrderDraft {
   current.header.contract_title ||= '委外加工订单';
@@ -210,9 +210,9 @@ function recalculateEditingDraft(): void {
 
 async function loadOrders(): Promise<void> {
   try {
-    const response = await loadContractHistory();
-    orders.value = response.orders;
-    currentPage.value = 1;
+    const response = await loadContractHistory({ page: currentPage.value, pageSize, query: query.value });
+    orders.value = response.items || response.orders;
+    totalOrders.value = response.total;
   } catch (error) {
     orders.value = [];
     message.value = { text: error instanceof Error ? error.message : '历史加工单加载失败', kind: 'warn' };

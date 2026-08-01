@@ -860,6 +860,11 @@ class FastApiAppFactoryTest(unittest.TestCase):
             listed = client.get("/api/production/inventory-items")
             self.assertEqual(listed.status_code, 200)
             self.assertEqual([row["code"] for row in listed.json()["items"]], ["INV-LCM-001"])
+            page_payload = client.get("/api/production/inventory-items?page=1&page_size=1&q=深圳测试").json()
+            self.assertEqual(page_payload["total"], 1)
+            self.assertEqual(page_payload["page"], 1)
+            self.assertEqual(page_payload["page_size"], 1)
+            self.assertEqual(page_payload["items"][0]["code"], "INV-LCM-001")
 
             client.patch(
                 f"/api/reconciliation/suppliers/{supplier['id']}",
@@ -1118,6 +1123,10 @@ class FastApiAppFactoryTest(unittest.TestCase):
             )
             listed = client.get("/api/production/samples").json()["items"]
             self.assertEqual(listed[0]["materials"][0]["supplier_name"], "样品供应商新名称")
+            pending_page = client.get("/api/production/samples?page=1&page_size=1&q=样品供应商新名称&status=未到齐").json()
+            self.assertEqual(pending_page["total"], 1)
+            self.assertEqual(pending_page["page_size"], 1)
+            self.assertEqual(pending_page["items"][0]["completion_status"], "未到齐")
 
             invalid_payload = {**payload, "model": "SAMPLE-002", "materials": [{**payload["materials"][0], "supplier_id": 999}]}
             invalid = client.post("/api/production/samples", json=invalid_payload)
@@ -1401,6 +1410,15 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(lcm_created.status_code, 200)
             listed = client.get("/api/production/boms")
             self.assertEqual([item["parent_item"]["name"] for item in listed.json()["items"]], ["LCM", "ZC"])
+
+            first_page = client.get("/api/production/boms?page=1&page_size=1")
+            self.assertEqual(first_page.status_code, 200)
+            first_page_payload = first_page.json()
+            self.assertEqual(first_page_payload["total"], 2)
+            self.assertEqual(first_page_payload["page"], 1)
+            self.assertEqual(first_page_payload["page_size"], 1)
+            self.assertEqual(len(first_page_payload["items"]), 1)
+            self.assertNotIn("components", first_page_payload["items"][0])
 
             downloaded = client.get(f"/api/production/boms/{bom['id']}/download?quantity=10")
             self.assertEqual(downloaded.status_code, 200)

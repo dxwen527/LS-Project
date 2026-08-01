@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
+from ...shared.pagination import normalized_page
 from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderHeader, OrderRecord
 
 
@@ -91,6 +92,30 @@ class OrderStore:
                 """
             ).fetchall()
         return [self._row_to_record(row) for row in rows]
+
+    def list_orders_page(self, page: int = 1, page_size: int = 50, query: str = "") -> tuple[list[OrderRecord], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[str] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append("(order_number LIKE ? OR source_pdf LIKE ? OR header_json LIKE ?)")
+            params.extend([like, like, like])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM orders {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT id, created_at, order_number, total_amount, source_pdf, header_json, generated_files_json, draft_json
+                FROM orders
+                {where}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+        return [self._row_to_record(row) for row in rows], int(total_row["total"] if total_row else 0)
 
     def save_attachment(self, attachment: OrderAttachment) -> OrderAttachment:
         with self._connect() as conn:

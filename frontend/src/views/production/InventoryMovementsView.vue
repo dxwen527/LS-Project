@@ -39,12 +39,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filtered.length"
+        v-if="totalMovements"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filtered.length"
+        :total="totalMovements"
         v-model:current-page="page"
+        @current-change="load"
       />
     </el-card>
 
@@ -119,6 +120,7 @@ const typeFilter = ref<InventoryMovementType | ''>('');
 const dateFilter = ref('');
 const page = ref(1);
 const pageSize = 15;
+const totalMovements = ref(0);
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
@@ -144,18 +146,14 @@ const previewAfterQuantity = computed(() => {
   if (form.movement_type === '出库') return formatNumber(current - quantity);
   return formatNumber(quantity);
 });
-const filtered = computed(() => {
-  const keyword = query.value.toLowerCase();
-  return movements.value.filter((movement) => {
-    if (typeFilter.value && movement.movement_type !== typeFilter.value) return false;
-    if (dateFilter.value && movement.business_date !== dateFilter.value) return false;
-    if (!keyword) return true;
-    return `${movement.movement_no} ${movement.item_name} ${movement.item_code} ${movement.item_specification} ${movement.operator} ${movement.remark}`.toLowerCase().includes(keyword);
-  });
-});
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+const pageItems = computed(() => movements.value);
 
-watch([query, typeFilter, dateFilter], () => { page.value = 1; });
+let filterTimer = 0;
+watch([query, typeFilter, dateFilter], () => {
+  page.value = 1;
+  window.clearTimeout(filterTimer);
+  filterTimer = window.setTimeout(() => { void load(); }, 250);
+});
 
 function today(): string {
   const now = new Date();
@@ -196,12 +194,18 @@ async function load(): Promise<void> {
     const [typeResponse, itemResponse, movementResponse] = await Promise.all([
       productionApi.movementTypes(),
       productionApi.movementItems(),
-      productionApi.listMovements()
+      productionApi.listMovements({
+        page: page.value,
+        pageSize,
+        query: query.value,
+        movement_type: typeFilter.value || undefined,
+        business_date: dateFilter.value || undefined
+      })
     ]);
     movementTypes.value = typeResponse.items;
     inventoryItems.value = itemResponse.items;
     movements.value = movementResponse.items;
-    if ((page.value - 1) * pageSize >= movements.value.length) page.value = 1;
+    totalMovements.value = movementResponse.total;
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : '出入库流水加载失败';
   }

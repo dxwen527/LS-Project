@@ -52,6 +52,28 @@ export interface BomRecord {
   updated_at: string;
 }
 
+export type BomListRecord = Omit<BomRecord, 'components'>;
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ListParams {
+  page?: number;
+  pageSize?: number;
+  query?: string;
+}
+
+type ListQueryParams = ListParams & {
+  all?: boolean;
+  status?: string;
+  movement_type?: string;
+  business_date?: string;
+};
+
 export interface BomPayload {
   parent_item_id: number;
   product_model: string;
@@ -155,6 +177,19 @@ function json(method: string, body?: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) };
 }
 
+function listQuery(params: ListQueryParams = {}): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  if (params.query) search.set('q', params.query);
+  Object.entries(params).forEach(([key, value]) => {
+    if (['page', 'pageSize', 'query'].includes(key) || value === undefined || value === '') return;
+    search.set(key, String(value));
+  });
+  const suffix = search.toString();
+  return suffix ? `?${suffix}` : '';
+}
+
 export const productionApi = {
   names: () => request<{ items: string[] }>('/api/production/inventory-names'),
   units: () => request<{ items: string[] }>('/api/production/inventory-units'),
@@ -164,22 +199,22 @@ export const productionApi = {
   sampleCategories: () => request<{ items: string[] }>('/api/production/sample-categories'),
   sampleStatuses: () => request<{ items: SampleDeliveryStatus[] }>('/api/production/sample-statuses'),
   sampleProductionStatuses: () => request<{ items: SampleStatus[] }>('/api/production/sample-production-statuses'),
-  listInventory: () => request<{ items: InventoryItem[] }>('/api/production/inventory-items'),
+  listInventory: (params: ListParams & { all?: boolean } = {}) => request<PaginatedResponse<InventoryItem> | { items: InventoryItem[] }>(`/api/production/inventory-items${listQuery(params)}`),
   createInventory: (payload: InventoryItemCreatePayload) => request<{ item: InventoryItem }>('/api/production/inventory-items', json('POST', payload)),
   updateInventory: (id: number, payload: InventoryItemUpdatePayload) => request<{ item: InventoryItem }>(`/api/production/inventory-items/${id}`, json('PATCH', payload)),
   deleteInventory: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-items/${id}`, { method: 'DELETE' }),
-  listBoms: () => request<{ items: BomRecord[] }>('/api/production/boms'),
+  listBoms: (params: ListParams = {}) => request<PaginatedResponse<BomListRecord>>(`/api/production/boms${listQuery(params)}`),
   getBom: (id: number) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`),
   createBom: (payload: BomPayload) => request<{ bom: BomRecord }>('/api/production/boms', json('POST', payload)),
   updateBom: (id: number, payload: BomPayload) => request<{ bom: BomRecord }>(`/api/production/boms/${id}`, json('PATCH', payload)),
   deleteBom: (id: number) => request<{ ok: boolean }>(`/api/production/boms/${id}`, { method: 'DELETE' }),
   expandBom: (id: number, quantity = '1') => request<{ items: BomExpansionRow[] }>(`/api/production/boms/${id}/expand?quantity=${encodeURIComponent(quantity)}`),
   downloadBomUrl: (id: number, quantity = '1') => `/api/production/boms/${id}/download?quantity=${encodeURIComponent(quantity)}`,
-  listSamples: () => request<{ items: SampleRecord[] }>('/api/production/samples'),
+  listSamples: (params: ListParams & { status?: string } = {}) => request<PaginatedResponse<SampleRecord>>(`/api/production/samples${listQuery(params)}`),
   createSample: (payload: SamplePayload) => request<{ sample: SampleRecord }>('/api/production/samples', json('POST', payload)),
   updateSample: (id: number, payload: SamplePayload) => request<{ sample: SampleRecord }>(`/api/production/samples/${id}`, json('PATCH', payload)),
   deleteSample: (id: number) => request<{ ok: boolean }>(`/api/production/samples/${id}`, { method: 'DELETE' }),
-  listMovements: () => request<{ items: InventoryMovement[] }>('/api/production/inventory-movements'),
+  listMovements: (params: ListParams & { movement_type?: string; business_date?: string } = {}) => request<PaginatedResponse<InventoryMovement>>(`/api/production/inventory-movements${listQuery(params)}`),
   createMovement: (payload: InventoryMovementPayload) => request<{ movement: InventoryMovement }>('/api/production/inventory-movements', json('POST', payload)),
   deleteMovement: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-movements/${id}`, { method: 'DELETE' })
 };

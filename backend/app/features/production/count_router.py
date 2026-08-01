@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Respon
 
 from ...core.database import DatabaseConfig
 from ...shared.files import safe_filename
+from ...shared.pagination import paginated_payload
 from .count_models import InventoryCountDraft, InventoryCountEntry, InventoryCountRecord
 from .count_storage import InventoryCountStore
 from .count_workbook import (
@@ -71,10 +72,12 @@ def create_inventory_count_router(
         stock_status: str = "positive",
         categories: list[str] = Query(default=[]),
         supplier_ids: list[int] = Query(default=[]),
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
         _: dict[str, Any] = Depends(can("nav_production_inventory_count")),
     ) -> dict[str, Any]:
         try:
-            return store.inventory_dashboard(keyword, stock_status, categories, supplier_ids)
+            return store.inventory_dashboard(keyword, stock_status, categories, supplier_ids, page=page, page_size=page_size)
         except ValueError as exc:
             raise value_error(exc) from exc
 
@@ -91,14 +94,21 @@ def create_inventory_count_router(
         _: dict[str, Any] = Depends(can("action_inventory_count_export")),
     ) -> Response:
         try:
-            result = store.inventory_dashboard(keyword, stock_status, categories, supplier_ids)
+            result = store.inventory_dashboard(keyword, stock_status, categories, supplier_ids, paginate=False)
         except ValueError as exc:
             raise value_error(exc) from exc
         return xlsx_response(build_inventory_dashboard_workbook(result), "库存看板")
 
     @router.get("/inventory-counts")
-    def list_counts(_: dict[str, Any] = Depends(can("nav_production_inventory_count"))) -> dict[str, Any]:
-        return {"items": [payload(item) for item in store.list_counts()]}
+    def list_counts(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        status: str = "",
+        _: dict[str, Any] = Depends(can("nav_production_inventory_count")),
+    ) -> dict[str, Any]:
+        items, total = store.list_counts_page(page=page, page_size=page_size, query=q, status=status)
+        return paginated_payload([payload(item) for item in items], total, page, page_size)
 
     @router.post("/inventory-counts")
     def create_count(

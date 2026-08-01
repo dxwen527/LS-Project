@@ -83,6 +83,10 @@ export interface GenerateResponse {
 
 export interface HistoryResponse {
   orders: OrderRecord[];
+  items: OrderRecord[];
+  total: number;
+  page: number;
+  page_size: number;
   restricted_fields: Array<'customer_name' | 'total_amount'>;
 }
 
@@ -91,6 +95,21 @@ export interface OrderDetailResponse {
   draft: OrderDraft | null;
   editable: boolean;
   message: string | null;
+}
+
+export interface ListParams {
+  page?: number;
+  pageSize?: number;
+  query?: string;
+}
+
+function listQuery(params: ListParams = {}): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  if (params.query) search.set('q', params.query);
+  const value = search.toString();
+  return value ? `?${value}` : '';
 }
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -122,8 +141,8 @@ export async function previewContract(draft: OrderDraft): Promise<GenerateRespon
   );
 }
 
-export async function loadContractHistory(): Promise<HistoryResponse> {
-  return readJson<HistoryResponse>(await fetch('/api/contracts/orders'));
+export async function loadContractHistory(params: ListParams = {}): Promise<HistoryResponse> {
+  return readJson<HistoryResponse>(await fetch(`/api/contracts/orders${listQuery(params)}`));
 }
 
 export async function loadOrderDetail(orderId: number): Promise<OrderDetailResponse> {

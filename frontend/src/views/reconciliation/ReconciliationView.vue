@@ -25,12 +25,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filtered.length"
+        v-if="totalSuppliers"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filtered.length"
+        :total="totalSuppliers"
         v-model:current-page="page"
+        @current-change="load"
       />
     </el-card>
 
@@ -68,6 +69,7 @@ const suppliers = ref<Supplier[]>([]);
 const query = ref('');
 const page = ref(1);
 const pageSize = 15;
+const totalSuppliers = ref(0);
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
@@ -82,16 +84,14 @@ const form = reactive<SupplierPayload & { id: number }>({
   bank_branch: ''
 });
 
-const filtered = computed(() => {
-  const keyword = query.value.toLowerCase();
-  if (!keyword) return suppliers.value;
-  return suppliers.value.filter((supplier) =>
-    `${supplier.company_name} ${supplier.contact_name} ${supplier.phone}`.toLowerCase().includes(keyword)
-  );
-});
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+const pageItems = computed(() => suppliers.value);
 
-watch(query, () => { page.value = 1; });
+let queryTimer = 0;
+watch(query, () => {
+  page.value = 1;
+  window.clearTimeout(queryTimer);
+  queryTimer = window.setTimeout(() => { void load(); }, 250);
+});
 
 function optionalText(value: string): string {
   return value || '-';
@@ -125,8 +125,9 @@ function payloadFromForm(): SupplierPayload {
 async function load(): Promise<void> {
   try {
     error.value = '';
-    suppliers.value = (await suppliersApi.list()).items;
-    if ((page.value - 1) * pageSize >= suppliers.value.length) page.value = 1;
+    const response = await suppliersApi.list({ page: page.value, pageSize, query: query.value });
+    suppliers.value = response.items;
+    totalSuppliers.value = 'total' in response ? response.total : response.items.length;
   } catch (exception) {
     suppliers.value = [];
     error.value = exception instanceof Error ? exception.message : '供应商加载失败';

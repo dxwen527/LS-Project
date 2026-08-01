@@ -26,6 +26,20 @@ export interface PermissionItem {
   group: string;
 }
 
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ListParams {
+  page?: number;
+  pageSize?: number;
+  query?: string;
+  all?: boolean;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...options });
   const payload = await response.json().catch(() => ({}));
@@ -40,16 +54,26 @@ function json(method: string, body?: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) };
 }
 
+function listQuery(params: ListParams = {}): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  if (params.query) search.set('q', params.query);
+  if (params.all) search.set('all', 'true');
+  const value = search.toString();
+  return value ? `?${value}` : '';
+}
+
 export const accountsApi = {
   login: (username: string, password: string) => request<{ user: AccountUser }>('/api/auth/login', json('POST', { username, password })),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', json('POST')),
   me: () => request<{ user: AccountUser }>('/api/auth/me'),
-  users: () => request<{ items: AccountUser[] }>('/api/accounts/users'),
+  users: (params: ListParams = {}) => request<PaginatedResponse<AccountUser>>(`/api/accounts/users${listQuery(params)}`),
   createUser: (payload: Record<string, unknown>) => request<{ user: AccountUser }>('/api/accounts/users', json('POST', payload)),
   updateUser: (id: number, payload: Record<string, unknown>) => request<{ user: AccountUser }>(`/api/accounts/users/${id}`, json('PATCH', payload)),
   deleteUser: (id: number) => request<{ ok: boolean }>(`/api/accounts/users/${id}`, { method: 'DELETE' }),
   resetPassword: (id: number, password: string) => request<{ ok: boolean }>(`/api/accounts/users/${id}/reset-password`, json('POST', { password })),
-  roles: () => request<{ items: AccountRole[] }>('/api/accounts/roles'),
+  roles: (params: ListParams = {}) => request<PaginatedResponse<AccountRole> | { items: AccountRole[] }>(`/api/accounts/roles${listQuery(params)}`),
   createRole: (payload: Record<string, unknown>) => request<{ role: AccountRole }>('/api/accounts/roles', json('POST', payload)),
   updateRole: (id: number, payload: Record<string, unknown>) => request<{ role: AccountRole }>(`/api/accounts/roles/${id}`, json('PATCH', payload)),
   deleteRole: (id: number) => request<{ ok: boolean }>(`/api/accounts/roles/${id}`, { method: 'DELETE' }),

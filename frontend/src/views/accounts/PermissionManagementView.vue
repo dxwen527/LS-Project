@@ -51,7 +51,7 @@ const groups = computed(() => {
 async function load(): Promise<void> {
   try {
     error.value = '';
-    const [rolesResult, permissionsResult] = await Promise.all([accountsApi.roles(), accountsApi.permissions()]);
+    const [rolesResult, permissionsResult] = await Promise.all([accountsApi.roles({ all: true }), accountsApi.permissions()]);
     roles.value = rolesResult.items;
     permissions.value = permissionsResult.items;
     selectRole(selectedId.value || roles.value[0]?.id || 0);

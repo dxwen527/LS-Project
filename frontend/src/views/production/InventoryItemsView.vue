@@ -25,12 +25,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filtered.length"
+        v-if="totalItems"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filtered.length"
+        :total="totalItems"
         v-model:current-page="page"
+        @current-change="load"
       />
     </el-card>
 
@@ -103,6 +104,7 @@ const suppliers = ref<Supplier[]>([]);
 const query = ref('');
 const page = ref(1);
 const pageSize = 15;
+const totalItems = ref(0);
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
@@ -125,16 +127,14 @@ const lockedSupplierId = computed(() => {
   return 0;
 });
 const isSupplierLocked = computed(() => lockedSupplierId.value > 0);
-const filtered = computed(() => {
-  const keyword = query.value.toLowerCase();
-  if (!keyword) return items.value;
-  return items.value.filter((item) =>
-    `${item.name} ${item.code} ${item.specification} ${item.supplier_name}`.toLowerCase().includes(keyword)
-  );
-});
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+const pageItems = computed(() => items.value);
 
-watch(query, () => { page.value = 1; });
+let queryTimer = 0;
+watch(query, () => {
+  page.value = 1;
+  window.clearTimeout(queryTimer);
+  queryTimer = window.setTimeout(() => { void load(); }, 250);
+});
 watch(() => form.name, applySupplierRule);
 
 function optionalText(value: string): string {
@@ -182,14 +182,14 @@ async function load(): Promise<void> {
     const [nameResponse, unitResponse, itemResponse, supplierResponse] = await Promise.all([
       productionApi.names(),
       productionApi.units(),
-      productionApi.listInventory(),
-      suppliersApi.list()
+      productionApi.listInventory({ page: page.value, pageSize, query: query.value }),
+      suppliersApi.list({ all: true })
     ]);
     inventoryNames.value = nameResponse.items;
     units.value = unitResponse.items;
     items.value = itemResponse.items;
+    totalItems.value = 'total' in itemResponse ? itemResponse.total : itemResponse.items.length;
     suppliers.value = supplierResponse.items;
-    if ((page.value - 1) * pageSize >= items.value.length) page.value = 1;
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : '存货明细加载失败';
   }

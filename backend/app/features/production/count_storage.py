@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
+from ...shared.pagination import normalized_page
 from .count_models import InventoryCountDraft, InventoryCountRecord
 
 
@@ -185,7 +186,14 @@ class InventoryCountStore:
         stock_status: str = "positive",
         categories: list[str] | None = None,
         supplier_ids: list[int] | None = None,
+        page: int = 1,
+        page_size: int = 50,
+        paginate: bool = True,
     ) -> dict[str, Any]:
+        if paginate:
+            page, page_size, offset = normalized_page(page, page_size)
+        else:
+            page, page_size, offset = 1, 0, 0
         categories = categories or []
         supplier_ids = supplier_ids or []
         supplier_names = self._supplier_names()
@@ -227,6 +235,16 @@ class InventoryCountStore:
                 conditions.append(f"i.supplier_id IN ({','.join('?' for _ in supplier_ids)})")
                 params.extend(supplier_ids)
             where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            total_row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS total
+                FROM inventory_items i
+                {where}
+                """,
+                params,
+            ).fetchone()
+            limit_clause = "LIMIT ? OFFSET ?" if paginate else ""
+            row_params = [*params, page_size, offset] if paginate else params
             rows = conn.execute(
                 f"""
                 SELECT i.id, i.name, i.code, i.specification, i.supplier_id,
@@ -235,8 +253,9 @@ class InventoryCountStore:
                 FROM inventory_items i
                 {where}
                 ORDER BY i.name ASC, i.code ASC
+                {limit_clause}
                 """,
-                params,
+                row_params,
             ).fetchall()
             pending_row = conn.execute(
                 "SELECT COUNT(*) AS count FROM inventory_counts WHERE status IN ('草稿', '盘点中', '已退回', '待审核')"
@@ -246,6 +265,9 @@ class InventoryCountStore:
             item["supplier_name"] = supplier_names.get(int(item["supplier_id"]), "")
         return {
             "items": items,
+            "total": int(total_row["total"] if total_row else 0),
+            "page": page,
+            "page_size": page_size or int(total_row["total"] if total_row else 0),
             "summary": {
                 "positive_item_count": positive_item_count,
                 "totals_by_unit": {unit: self._format_decimal(value) for unit, value in sorted(totals.items())},
@@ -321,6 +343,27 @@ class InventoryCountStore:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM inventory_counts ORDER BY created_at DESC, id DESC").fetchall()
             return [self._row_to_count(conn, row, include_detail=False) for row in rows]
+
+    def list_counts_page(self, page: int = 1, page_size: int = 50, query: str = "", status: str = "") -> tuple[list[InventoryCountRecord], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[str] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append("(count_no LIKE ? OR title LIKE ? OR creator_name LIKE ? OR assignee_name LIKE ? OR remark LIKE ?)")
+            params.extend([like, like, like, like, like])
+        if status:
+            conditions.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM inventory_counts {where}", params).fetchone()
+            rows = conn.execute(
+                f"SELECT * FROM inventory_counts {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*params, page_size, offset],
+            ).fetchall()
+            return [self._row_to_count(conn, row, include_detail=False) for row in rows], int(total_row["total"] if total_row else 0)
 
     def get_count(self, count_id: int) -> InventoryCountRecord | None:
         with self._connect() as conn:

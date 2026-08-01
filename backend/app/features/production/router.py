@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
 from ...core.database import DatabaseConfig
 from ...core.paths import INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
 from ...shared.files import safe_filename
+from ...shared.pagination import paginated_payload
 from ..reconciliation.storage import SupplierStore
 from .models import INVENTORY_MOVEMENT_TYPES, INVENTORY_NAMES, INVENTORY_UNITS, SAMPLE_CATEGORIES, SAMPLE_DELIVERY_STATUSES, SAMPLE_MATERIAL_NAMES, SAMPLE_STATUSES, BomRecord, InventoryItem, InventoryMovement, SampleRecord
 from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventoryStore
@@ -69,20 +70,59 @@ def create_production_router(
         return {"items": list(SAMPLE_STATUSES)}
 
     @router.get("/inventory-items", dependencies=[Depends(can("nav_production_inventory"))])
-    def list_inventory_items() -> dict[str, Any]:
-        return {"items": _inventory_payloads(inventory_store.list_items(), supplier_store)}
+    def list_inventory_items(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        all: bool = False,
+    ) -> dict[str, Any]:
+        if all:
+            return {"items": _inventory_payloads(inventory_store.list_items(), supplier_store)}
+        supplier_ids = _matching_supplier_ids(q, supplier_store)
+        items, total = inventory_store.list_items_page(page=page, page_size=page_size, query=q, supplier_ids=supplier_ids)
+        return paginated_payload(_inventory_payloads(items, supplier_store), total, page, page_size)
 
     @router.get("/boms", dependencies=[Depends(can("nav_production_bom"))])
-    def list_boms() -> dict[str, Any]:
-        return {"items": [bom.to_dict() for bom in inventory_store.list_boms()]}
+    def list_boms(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+    ) -> dict[str, Any]:
+        items, total = inventory_store.list_bom_summaries(page=page, page_size=page_size, query=q)
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/samples", dependencies=[Depends(can("nav_production_samples"))])
-    def list_samples() -> dict[str, Any]:
-        return {"items": _sample_payloads(inventory_store.list_samples(), supplier_store)}
+    def list_samples(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        status: str = "",
+    ) -> dict[str, Any]:
+        items, total = inventory_store.list_samples_page(
+            page=page,
+            page_size=page_size,
+            query=q,
+            status_filter=status,
+            supplier_ids=_matching_supplier_ids(q, supplier_store),
+        )
+        return paginated_payload(_sample_payloads(items, supplier_store), total, page, page_size)
 
     @router.get("/inventory-movements", dependencies=[Depends(can("nav_production_movements"))])
-    def list_inventory_movements() -> dict[str, Any]:
-        return {"items": [movement.to_dict() for movement in inventory_store.list_inventory_movements()]}
+    def list_inventory_movements(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        movement_type: str = "",
+        business_date: str = "",
+    ) -> dict[str, Any]:
+        items, total = inventory_store.list_inventory_movements_page(
+            page=page,
+            page_size=page_size,
+            query=q,
+            movement_type=movement_type,
+            business_date=business_date,
+        )
+        return paginated_payload([movement.to_dict() for movement in items], total, page, page_size)
 
     @router.get("/boms/{bom_id}", dependencies=[Depends(can("nav_production_bom"))])
     def get_bom(bom_id: int) -> dict[str, Any]:
@@ -280,6 +320,17 @@ def _inventory_payloads(items: list[InventoryItem], supplier_store: SupplierStor
         item.supplier_name = names.get(item.supplier_id, "")
         payloads.append(item.to_dict())
     return payloads
+
+
+def _matching_supplier_ids(query: str, supplier_store: SupplierStore) -> list[int]:
+    keyword = query.strip().lower()
+    if not keyword:
+        return []
+    return [
+        int(supplier.id)
+        for supplier in supplier_store.list_suppliers()
+        if supplier.id is not None and keyword in supplier.company_name.lower()
+    ]
 
 
 def _validate_sample_suppliers(sample: SampleRecord, supplier_store: SupplierStore) -> None:

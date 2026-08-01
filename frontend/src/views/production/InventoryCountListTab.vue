@@ -24,7 +24,7 @@
         <template #default="{ row }"><el-button size="small" @click="detailRef?.openDetail(row.id)">查看/处理</el-button></template>
       </el-table-column>
     </el-table>
-    <el-pagination v-if="filtered.length" v-model:current-page="page" class="page-pagination" layout="prev, pager, next, total" :page-size="pageSize" :total="filtered.length" />
+    <el-pagination v-if="totalCounts" v-model:current-page="page" class="page-pagination" layout="prev, pager, next, total" :page-size="pageSize" :total="totalCounts" @current-change="load" />
     <InventoryCountDetailDialog ref="detailRef" :user="user" @changed="load" />
   </div>
 </template>
@@ -45,16 +45,17 @@ const keyword = ref('');
 const statusFilter = ref<InventoryCountStatus | ''>('');
 const page = ref(1);
 const pageSize = 15;
+const totalCounts = ref(0);
 const detailRef = ref<InstanceType<typeof InventoryCountDetailDialog>>();
 const statuses: InventoryCountStatus[] = ['草稿', '盘点中', '待审核', '已退回', '已完成', '已作废'];
 const canCreate = computed(() => canAccess(props.user, 'action_inventory_count_create'));
-const filtered = computed(() => counts.value.filter((row) => {
-  if (statusFilter.value && row.status !== statusFilter.value) return false;
-  const value = keyword.value.toLowerCase();
-  return !value || `${row.count_no} ${row.title} ${row.creator_name} ${row.assignee_name}`.toLowerCase().includes(value);
-}));
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
-watch([keyword, statusFilter], () => { page.value = 1; });
+const pageItems = computed(() => counts.value);
+let filterTimer = 0;
+watch([keyword, statusFilter], () => {
+  page.value = 1;
+  window.clearTimeout(filterTimer);
+  filterTimer = window.setTimeout(() => { void load(); }, 250);
+});
 
 function statusType(status: InventoryCountStatus): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
   if (status === '已完成') return 'success';
@@ -72,7 +73,16 @@ function scopeText(row: InventoryCount): string {
 async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
-  try { counts.value = (await inventoryCountApi.list()).items; }
+  try {
+    const response = await inventoryCountApi.list({
+      page: page.value,
+      pageSize,
+      query: keyword.value,
+      status: statusFilter.value || undefined
+    });
+    counts.value = response.items;
+    totalCounts.value = response.total;
+  }
   catch (exception) { error.value = exception instanceof Error ? exception.message : '盘点单加载失败'; }
   finally { loading.value = false; }
 }

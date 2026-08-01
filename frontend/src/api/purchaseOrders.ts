@@ -54,6 +54,19 @@ export interface PurchaseOrderDetail {
   buyer: PurchaseBuyer;
 }
 
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ListParams {
+  page?: number;
+  pageSize?: number;
+  query?: string;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...options });
   const payload = await response.json().catch(() => ({}));
@@ -68,10 +81,19 @@ function json(method: string, body?: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) };
 }
 
+function listQuery(params: ListParams = {}): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  if (params.query) search.set('q', params.query);
+  const value = search.toString();
+  return value ? `?${value}` : '';
+}
+
 export const purchaseOrdersApi = {
   defaults: (businessDate?: string) => request<{ buyer: PurchaseBuyer; draft: PurchaseOrderDraft }>(`/api/purchase-orders/defaults${businessDate ? `?business_date=${businessDate}` : ''}`),
   suppliers: () => request<{ items: PurchaseSupplier[] }>('/api/purchase-orders/suppliers'),
-  list: () => request<{ items: PurchaseOrderRecord[] }>('/api/purchase-orders'),
+  list: (params: ListParams = {}) => request<PaginatedResponse<PurchaseOrderRecord>>(`/api/purchase-orders${listQuery(params)}`),
   detail: (id: number) => request<PurchaseOrderDetail>(`/api/purchase-orders/${id}`),
   preview: (draft: PurchaseOrderDraft) => request<{ generated_files: { docx: string }; draft: PurchaseOrderDraft }>('/api/purchase-orders/preview', json('POST', { draft })),
   generate: (draft: PurchaseOrderDraft) => request<PurchaseOrderDetail>('/api/purchase-orders/generate', json('POST', { draft })),

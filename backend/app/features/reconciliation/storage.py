@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from ...core.database import DatabaseConfig, mysql_connection, normalize_database_config
+from ...shared.pagination import normalized_page
 from .models import Supplier
 
 
@@ -25,6 +26,32 @@ class SupplierStore:
                 """
             ).fetchall()
         return [self._row_to_supplier(row) for row in rows]
+
+    def list_suppliers_page(self, page: int = 1, page_size: int = 50, query: str = "") -> tuple[list[Supplier], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[str] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append(
+                "(company_name LIKE ? OR contact_name LIKE ? OR phone LIKE ? OR address LIKE ? OR tax_number LIKE ? OR account_number LIKE ? OR bank_branch LIKE ?)"
+            )
+            params.extend([like, like, like, like, like, like, like])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM suppliers {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT id, created_at, company_name, contact_name, phone, address, tax_number, account_number, bank_branch
+                FROM suppliers
+                {where}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+        return [self._row_to_supplier(row) for row in rows], int(total_row["total"] if total_row else 0)
 
     def create_supplier(self, supplier: Supplier) -> Supplier:
         supplier.validate_required()

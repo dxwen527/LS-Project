@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
+from ...shared.pagination import normalized_page
 from .models import BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
 
 
@@ -78,6 +79,34 @@ class InventoryStore:
                 """
             ).fetchall()
         return [self._row_to_item(row) for row in rows]
+
+    def list_items_page(self, page: int = 1, page_size: int = 50, query: str = "", supplier_ids: list[int] | None = None) -> tuple[list[InventoryItem], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[Any] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            supplier_clause = ""
+            if supplier_ids:
+                supplier_clause = f" OR supplier_id IN ({', '.join(['?'] * len(supplier_ids))})"
+            conditions.append(f"(name LIKE ? OR code LIKE ? OR specification LIKE ? OR remark LIKE ?{supplier_clause})")
+            params.extend([like, like, like, like])
+            params.extend(supplier_ids or [])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM inventory_items {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT id, created_at, name, code, specification, supplier_id, unit, quantity, remark
+                FROM inventory_items
+                {where}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+        return [self._row_to_item(row) for row in rows], int(total_row["total"] if total_row else 0)
 
     def get_item(self, item_id: int) -> InventoryItem | None:
         with self._connect() as conn:
@@ -267,6 +296,99 @@ class InventoryStore:
             ).fetchall()
             return [self._row_to_bom(conn, row) for row in rows]
 
+    def list_bom_summaries(self, page: int = 1, page_size: int = 50, query: str = "") -> tuple[list[dict], int]:
+        page = max(1, page)
+        page_size = min(100, max(1, page_size))
+        offset = (page - 1) * page_size
+        filters = ["inventory_items.name IN ('ZC', 'LCM')"]
+        params: list[Any] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            filters.append(
+                """
+                (
+                    bom_records.product_model LIKE ?
+                    OR bom_records.remark LIKE ?
+                    OR inventory_items.name LIKE ?
+                    OR inventory_items.code LIKE ?
+                    OR inventory_items.specification LIKE ?
+                )
+                """
+            )
+            params.extend([like, like, like, like, like])
+        where_sql = " AND ".join(filters)
+        with self._connect() as conn:
+            total_row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS total
+                FROM bom_records
+                JOIN inventory_items ON inventory_items.id = bom_records.parent_item_id
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT bom_records.id,
+                       bom_records.parent_item_id,
+                       bom_records.product_model,
+                       bom_records.remark,
+                       bom_records.created_at,
+                       bom_records.updated_at,
+                       inventory_items.name AS parent_name,
+                       inventory_items.code AS parent_code,
+                       inventory_items.specification AS parent_specification,
+                       inventory_items.unit AS parent_unit,
+                       COUNT(direct_components.id) AS component_count
+                FROM bom_records
+                JOIN inventory_items ON inventory_items.id = bom_records.parent_item_id
+                LEFT JOIN bom_components AS direct_components
+                    ON direct_components.bom_id = bom_records.id
+                    AND direct_components.parent_item_id = bom_records.parent_item_id
+                WHERE {where_sql}
+                GROUP BY bom_records.id,
+                         bom_records.parent_item_id,
+                         bom_records.product_model,
+                         bom_records.remark,
+                         bom_records.created_at,
+                         bom_records.updated_at,
+                         inventory_items.name,
+                         inventory_items.code,
+                         inventory_items.specification,
+                         inventory_items.unit
+                ORDER BY bom_records.updated_at DESC, bom_records.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            ids = [int(row["id"]) for row in rows]
+            sections_by_bom = self._bom_section_summaries(conn, ids)
+        items = []
+        for row in rows:
+            bom_id = int(row["id"])
+            parent_item = {
+                "id": row["parent_item_id"],
+                "name": row["parent_name"],
+                "code": row["parent_code"],
+                "specification": row["parent_specification"],
+                "unit": row["parent_unit"],
+            }
+            items.append(
+                {
+                    "id": bom_id,
+                    "parent_item_id": row["parent_item_id"],
+                    "parent_item": parent_item,
+                    "product_model": row["product_model"],
+                    "remark": row["remark"],
+                    "sections": sections_by_bom.get(bom_id, []),
+                    "component_count": int(row["component_count"] or 0),
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                }
+            )
+        return items, int(total_row["total"] if total_row else 0)
+
     def get_bom(self, bom_id: int) -> BomRecord | None:
         with self._connect() as conn:
             row = self._get_bom_row(conn, bom_id)
@@ -342,6 +464,78 @@ class InventoryStore:
                 """
             ).fetchall()
             return [self._row_to_sample(conn, row, str(index)) for index, row in enumerate(rows, start=1)]
+
+    def list_samples_page(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        query: str = "",
+        status_filter: str = "",
+        supplier_ids: list[int] | None = None,
+    ) -> tuple[list[SampleRecord], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[Any] = []
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            supplier_clause = ""
+            if supplier_ids:
+                supplier_clause = f" OR sm.supplier_id IN ({', '.join(['?'] * len(supplier_ids))})"
+            conditions.append(
+                """
+                (
+                    customer LIKE ? OR size LIKE ? OR model LIKE ? OR category LIKE ? OR production_note LIKE ?
+                    OR EXISTS (
+                        SELECT 1 FROM sample_materials sm
+                        WHERE sm.sample_id = sample_records.id
+                          AND (
+                            sm.material_name LIKE ? OR sm.material_model LIKE ? OR sm.supplier_part_number LIKE ?
+                            {supplier_clause}
+                          )
+                    )
+                )
+                """.format(supplier_clause=supplier_clause)
+            )
+            params.extend([like, like, like, like, like])
+            params.extend([like, like, like])
+            params.extend(supplier_ids or [])
+        if status_filter in {"未到齐", "跟进中物料"}:
+            conditions.append(
+                """
+                EXISTS (
+                    SELECT 1 FROM sample_materials sm
+                    WHERE sm.sample_id = sample_records.id AND sm.delivery_status = ?
+                )
+                """
+            )
+            params.append("跟进中")
+        elif status_filter == "已到齐":
+            conditions.append(
+                """
+                NOT EXISTS (
+                    SELECT 1 FROM sample_materials sm
+                    WHERE sm.sample_id = sample_records.id AND sm.delivery_status = ?
+                )
+                """
+            )
+            params.append("跟进中")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM sample_records {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT id, sequence, start_date, customer, size, model, category, quantity,
+                       customer_required_date, production_note, created_at, updated_at, sample_status
+                FROM sample_records
+                {where}
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            sequence_offset = offset + 1
+            return [self._row_to_sample(conn, row, str(index)) for index, row in enumerate(rows, start=sequence_offset)], int(total_row["total"] if total_row else 0)
 
     def get_sample(self, sample_id: int) -> SampleRecord | None:
         with self._connect() as conn:
@@ -439,6 +633,46 @@ class InventoryStore:
                 """
             ).fetchall()
             return [self._row_to_inventory_movement(row) for row in rows]
+
+    def list_inventory_movements_page(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        query: str = "",
+        movement_type: str = "",
+        business_date: str = "",
+    ) -> tuple[list[InventoryMovement], int]:
+        page, page_size, offset = normalized_page(page, page_size)
+        conditions: list[str] = []
+        params: list[Any] = []
+        if movement_type:
+            conditions.append("movement_type = ?")
+            params.append(movement_type)
+        if business_date:
+            conditions.append("business_date = ?")
+            params.append(business_date)
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append("(movement_no LIKE ? OR item_name LIKE ? OR item_code LIKE ? OR item_specification LIKE ? OR operator LIKE ? OR remark LIKE ?)")
+            params.extend([like, like, like, like, like, like])
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM inventory_movements {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT id, movement_no, movement_type, item_id, item_name, item_code,
+                       business_type, source_type, source_id,
+                       item_specification, item_unit, quantity, change_quantity,
+                       before_quantity, after_quantity, business_date, operator, remark, created_at
+                FROM inventory_movements
+                {where}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            return [self._row_to_inventory_movement(row) for row in rows], int(total_row["total"] if total_row else 0)
 
     def create_inventory_movement(self, movement: InventoryMovement) -> InventoryMovement:
         movement.validate_required()
@@ -1012,6 +1246,56 @@ class InventoryStore:
                 )
             )
         return components
+
+    def _bom_section_summaries(self, conn: sqlite3.Connection, bom_ids: list[int]) -> dict[int, list[dict]]:
+        if not bom_ids:
+            return {}
+        placeholders = ", ".join(["?"] * len(bom_ids))
+        rows = conn.execute(
+            f"""
+            SELECT bom_components.bom_id,
+                   bom_components.section,
+                   bom_components.parent_item_id,
+                   inventory_items.name AS parent_name,
+                   inventory_items.code AS parent_code,
+                   inventory_items.specification AS parent_specification,
+                   inventory_items.unit AS parent_unit,
+                   MIN(bom_components.id) AS first_component_id
+            FROM bom_components
+            LEFT JOIN inventory_items ON inventory_items.id = bom_components.parent_item_id
+            WHERE bom_components.bom_id IN ({placeholders})
+            GROUP BY bom_components.bom_id,
+                     bom_components.section,
+                     bom_components.parent_item_id,
+                     inventory_items.name,
+                     inventory_items.code,
+                     inventory_items.specification,
+                     inventory_items.unit
+            ORDER BY first_component_id ASC
+            """,
+            bom_ids,
+        ).fetchall()
+        sections_by_bom: dict[int, list[dict]] = {}
+        for row in rows:
+            bom_id = int(row["bom_id"])
+            parent_item = None
+            if row["parent_item_id"]:
+                parent_item = {
+                    "id": row["parent_item_id"],
+                    "name": row["parent_name"],
+                    "code": row["parent_code"],
+                    "specification": row["parent_specification"],
+                    "unit": row["parent_unit"],
+                }
+            sections_by_bom.setdefault(bom_id, []).append(
+                {
+                    "section": row["section"] or (row["parent_name"] if parent_item else ""),
+                    "parent_item_id": row["parent_item_id"],
+                    "parent_item": parent_item,
+                    "components": [],
+                }
+            )
+        return sections_by_bom
 
     def _sample_display_sequence(self, conn: sqlite3.Connection, sample_id: int) -> str:
         rows = conn.execute(

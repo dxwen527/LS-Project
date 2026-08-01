@@ -14,19 +14,19 @@
 
     <div class="management-toolbar dashboard-toolbar">
       <div class="toolbar-left filters">
-        <el-input v-model.trim="filters.keyword" clearable placeholder="搜索名称、编码、规格或供应商" style="width: 280px" @keyup.enter="load" />
-        <el-select v-model="filters.categories" multiple collapse-tags clearable placeholder="物料类别" style="width: 180px" @change="load">
+        <el-input v-model.trim="filters.keyword" clearable placeholder="搜索名称、编码、规格或供应商" style="width: 280px" @keyup.enter="search" />
+        <el-select v-model="filters.categories" multiple collapse-tags clearable placeholder="物料类别" style="width: 180px" @change="search">
           <el-option v-for="name in inventoryNames" :key="name" :label="name" :value="name" />
         </el-select>
-        <el-select v-model="filters.supplier_ids" multiple collapse-tags clearable placeholder="供应商" style="width: 210px" @change="load">
+        <el-select v-model="filters.supplier_ids" multiple collapse-tags clearable placeholder="供应商" style="width: 210px" @change="search">
           <el-option v-for="supplier in suppliers" :key="supplier.id" :label="supplier.company_name" :value="supplier.id" />
         </el-select>
-        <el-select v-model="filters.stock_status" style="width: 125px" @change="load">
+        <el-select v-model="filters.stock_status" style="width: 125px" @change="search">
           <el-option label="有库存" value="positive" />
           <el-option label="零库存" value="zero" />
           <el-option label="全部" value="all" />
         </el-select>
-        <el-button :icon="Search" @click="load">查询</el-button>
+        <el-button :icon="Search" @click="search">查询</el-button>
       </div>
       <div class="toolbar-actions">
         <el-button v-if="canExport" :icon="Download" @click="exportInventory">导出库存</el-button>
@@ -35,7 +35,7 @@
     </div>
 
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="page-alert" />
-    <el-table :data="pageItems" border stripe empty-text="当前筛选条件下没有物料">
+    <el-table :data="dashboard.items" border stripe empty-text="当前筛选条件下没有物料">
       <el-table-column prop="name" label="类别" width="92" show-overflow-tooltip />
       <el-table-column prop="code" label="物料编码" min-width="170" show-overflow-tooltip />
       <el-table-column prop="specification" label="规格" min-width="170" show-overflow-tooltip>
@@ -51,12 +51,13 @@
       </el-table-column>
     </el-table>
     <el-pagination
-      v-if="dashboard.items.length"
+      v-if="dashboard.total"
       v-model:current-page="page"
       class="page-pagination"
       layout="prev, pager, next, total"
       :page-size="pageSize"
-      :total="dashboard.items.length"
+      :total="dashboard.total"
+      @current-change="load"
     />
   </div>
 </template>
@@ -73,7 +74,13 @@ import { canAccess } from '../../composables/usePermissions';
 const props = defineProps<{ user: AccountUser }>();
 defineEmits<{ createCount: [filters: InventoryDashboardFilters] }>();
 
-const emptyDashboard = (): InventoryDashboardResponse => ({ items: [], summary: { positive_item_count: 0, totals_by_unit: {}, pending_count_count: 0 } });
+const emptyDashboard = (): InventoryDashboardResponse => ({
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: 15,
+  summary: { positive_item_count: 0, totals_by_unit: {}, pending_count_count: 0 }
+});
 const dashboard = ref<InventoryDashboardResponse>(emptyDashboard());
 const inventoryNames = ref<string[]>([]);
 const suppliers = ref<InventoryCountSupplierOption[]>([]);
@@ -85,7 +92,6 @@ const filters = reactive({ keyword: '', stock_status: 'positive' as InventorySto
 
 const canCreate = computed(() => canAccess(props.user, 'action_inventory_count_create'));
 const canExport = computed(() => canAccess(props.user, 'action_inventory_count_export'));
-const pageItems = computed(() => dashboard.value.items.slice((page.value - 1) * pageSize, page.value * pageSize));
 const totalsText = computed(() => Object.entries(dashboard.value.summary.totals_by_unit).map(([unit, quantity]) => `${quantity} ${unit}`).join(' / ') || '0');
 
 function currentFilters(): InventoryDashboardFilters {
@@ -96,13 +102,17 @@ async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
   try {
-    dashboard.value = await inventoryCountApi.dashboard(currentFilters());
-    page.value = 1;
+    dashboard.value = await inventoryCountApi.dashboard({ ...currentFilters(), page: page.value, pageSize });
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : '库存看板加载失败';
   } finally {
     loading.value = false;
   }
+}
+
+async function search(): Promise<void> {
+  page.value = 1;
+  await load();
 }
 
 function exportInventory(): void {

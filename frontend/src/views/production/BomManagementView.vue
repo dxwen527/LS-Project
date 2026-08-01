@@ -35,12 +35,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filteredBoms.length"
+        v-if="totalBoms"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filteredBoms.length"
+        :total="totalBoms"
         v-model:current-page="page"
+        @current-change="load"
       />
     </el-card>
 
@@ -166,7 +167,7 @@ import { Delete, Download, Edit, Plus, Refresh, View } from '@element-plus/icons
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import type { AccountUser } from '../../api/accounts';
-import { productionApi, type BomExpansionRow, type BomItemSummary, type BomPayload, type BomRecord, type InventoryItem } from '../../api/production';
+import { productionApi, type BomExpansionRow, type BomItemSummary, type BomListRecord, type BomPayload, type BomRecord, type InventoryItem } from '../../api/production';
 import { canAccess } from '../../composables/usePermissions';
 
 const props = defineProps<{ user: AccountUser }>();
@@ -191,11 +192,12 @@ const parentFromPrevious: Record<SectionName, string | null> = {
   POG: 'POG'
 };
 
-const boms = ref<BomRecord[]>([]);
+const boms = ref<BomListRecord[]>([]);
 const inventoryItems = ref<InventoryItem[]>([]);
 const query = ref('');
 const page = ref(1);
 const pageSize = 15;
+const totalBoms = ref(0);
 const error = ref('');
 const dialogOpen = ref(false);
 const dialogMode = ref<DialogMode>('view');
@@ -217,12 +219,7 @@ const visibleSections = computed<SectionName[]>(() => {
   if (rootParent.value?.name === 'LCM') return ['LCM', 'FOG', 'COG', 'POG'];
   return sectionOrder;
 });
-const filteredBoms = computed(() => {
-  const keyword = query.value.toLowerCase();
-  if (!keyword) return boms.value;
-  return boms.value.filter((bom) => `${itemLabel(bom.parent_item)} ${bom.product_model} ${bom.remark}`.toLowerCase().includes(keyword));
-});
-const pageBoms = computed(() => filteredBoms.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+const pageBoms = computed(() => boms.value);
 const dialogTitle = computed(() => (dialogMode.value === 'create' ? '新增BOM' : dialogMode.value === 'edit' ? '编辑BOM' : '查看BOM'));
 const dialogSubtitle = computed(() => {
   if (!form.id) return '在一个弹窗内完成产品BOM层级维护';
@@ -233,7 +230,14 @@ function optionalText(value: string): string {
   return value || '-';
 }
 
-watch(query, () => { page.value = 1; });
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+watch(query, () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    page.value = 1;
+    void load();
+  }, 250);
+});
 
 function itemLabel(item: BomItemSummary | InventoryItem | null | undefined): string {
   if (!item) return '-';
@@ -251,7 +255,7 @@ function itemSpecLabel(item: BomItemSummary | InventoryItem | null | undefined):
   return optionalText(item.specification);
 }
 
-function bomStatus(bom: BomRecord): { label: string; type: 'success' | 'warning' } {
+function bomStatus(bom: BomListRecord): { label: string; type: 'success' | 'warning' } {
   const expected = bom.parent_item?.name === 'LCM' ? 4 : 5;
   return bom.sections.length >= expected ? { label: '完整', type: 'success' } : { label: '待补充', type: 'warning' };
 }
@@ -325,10 +329,18 @@ function payloadFromDialog(): BomPayload {
 async function load(): Promise<void> {
   try {
     error.value = '';
-    const [bomResponse, inventoryResponse] = await Promise.all([productionApi.listBoms(), productionApi.listInventory()]);
+    const bomRequest = productionApi.listBoms({ page: page.value, pageSize, query: query.value });
+    const [bomResponse, inventoryResponse] = inventoryItems.value.length
+      ? [await bomRequest, null]
+      : await Promise.all([bomRequest, productionApi.listInventory({ all: true })]);
     boms.value = bomResponse.items;
-    inventoryItems.value = inventoryResponse.items;
-    if ((page.value - 1) * pageSize >= boms.value.length) page.value = 1;
+    totalBoms.value = bomResponse.total;
+    if (inventoryResponse) inventoryItems.value = inventoryResponse.items;
+    const maxPage = Math.max(1, Math.ceil(totalBoms.value / pageSize));
+    if (page.value > maxPage) {
+      page.value = maxPage;
+      await load();
+    }
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : 'BOM加载失败';
   }
@@ -345,7 +357,7 @@ function openCreate(): void {
   dialogOpen.value = true;
 }
 
-async function openDetail(row: BomRecord, mode: DialogMode): Promise<void> {
+async function openDetail(row: BomListRecord, mode: DialogMode): Promise<void> {
   try {
     error.value = '';
     const detail = (await productionApi.getBom(row.id)).bom;
@@ -397,7 +409,7 @@ async function saveBom(): Promise<void> {
   }
 }
 
-async function removeBom(row: BomRecord): Promise<void> {
+async function removeBom(row: BomListRecord): Promise<void> {
   try {
     await ElMessageBox.confirm(`确认删除BOM“${itemLabel(row.parent_item)} / ${row.product_model}”？`, '删除确认', { type: 'warning' });
     await productionApi.deleteBom(row.id);

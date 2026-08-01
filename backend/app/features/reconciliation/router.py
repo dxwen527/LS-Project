@@ -3,10 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...core.database import DatabaseConfig
 from ...core.paths import SUPPLIERS_DB_PATH
+from ...shared.pagination import paginated_payload
 from .models import Supplier
 from .storage import SupplierStore
 
@@ -20,8 +21,16 @@ def create_reconciliation_router(suppliers_db_path: Path | DatabaseConfig = SUPP
         return {"module": "供应商管理", "status": "ready"}
 
     @router.get("/suppliers")
-    def list_suppliers() -> dict[str, Any]:
-        return {"items": [supplier.to_dict() for supplier in supplier_store.list_suppliers()]}
+    def list_suppliers(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        all: bool = False,
+    ) -> dict[str, Any]:
+        if all:
+            return {"items": [supplier.to_dict() for supplier in supplier_store.list_suppliers()]}
+        items, total = supplier_store.list_suppliers_page(page=page, page_size=page_size, query=q)
+        return paginated_payload([supplier.to_dict() for supplier in items], total, page, page_size)
 
     @router.post("/suppliers")
     def create_supplier(payload: dict = Body(...)) -> dict[str, Any]:

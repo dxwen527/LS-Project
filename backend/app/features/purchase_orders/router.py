@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
 
 from ...core.database import DatabaseConfig
 from ...core.paths import OUTPUT_DIR, PURCHASE_ORDERS_DB_PATH, PURCHASE_TEMPLATE_DOCX, SUPPLIERS_DB_PATH
 from ...features.reconciliation.storage import SupplierStore
 from ...shared.files import safe_filename
+from ...shared.pagination import paginated_payload
 from .generator import generate_purchase_order_docx
 from .models import BUYER_INFO, PurchaseOrderDraft, PurchaseOrderRecord
 from .storage import DuplicatePurchaseOrderNumberError, PurchaseOrderStore
@@ -27,7 +28,7 @@ def create_purchase_order_router(
     can = require_permission or (lambda _: lambda: None)
 
     @router.get("/defaults", dependencies=[Depends(can("nav_purchase_orders"))])
-    def defaults(business_date: str | None = None) -> dict[str, Any]:
+    def defaults(business_date: Optional[str] = None) -> dict[str, Any]:
         current_date = _business_date(business_date)
         return {
             "buyer": BUYER_INFO,
@@ -49,9 +50,14 @@ def create_purchase_order_router(
         return {"items": [_supplier_summary(supplier.to_dict()) for supplier in supplier_store.list_suppliers()]}
 
     @router.get("", dependencies=[Depends(can("nav_purchase_orders"))])
-    def list_orders() -> dict[str, Any]:
-        names = supplier_store.names_by_ids({record.supplier_id for record in purchase_store.list_orders()})
-        return {"items": [record.to_dict(supplier_name=names.get(record.supplier_id, "")) for record in purchase_store.list_orders()]}
+    def list_orders(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+    ) -> dict[str, Any]:
+        records, total = purchase_store.list_orders_page(page=page, page_size=page_size, query=q)
+        names = supplier_store.names_by_ids({record.supplier_id for record in records})
+        return paginated_payload([record.to_dict(supplier_name=names.get(record.supplier_id, "")) for record in records], total, page, page_size)
 
     @router.get("/{order_id}", dependencies=[Depends(can("nav_purchase_orders"))])
     def get_order(order_id: int) -> Any:

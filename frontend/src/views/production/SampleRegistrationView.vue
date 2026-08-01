@@ -55,12 +55,13 @@
         </el-table-column>
       </el-table>
       <el-pagination
-        v-if="filtered.length"
+        v-if="totalSamples"
         style="margin-top: 14px; justify-content: flex-end"
         layout="prev, pager, next, total"
         :page-size="pageSize"
-        :total="filtered.length"
+        :total="totalSamples"
         v-model:current-page="page"
+        @current-change="load"
       />
     </el-card>
 
@@ -162,6 +163,7 @@ const query = ref('');
 const statusFilter = ref('全部');
 const page = ref(1);
 const pageSize = 12;
+const totalSamples = ref(0);
 const error = ref('');
 const editing = ref(false);
 const saving = ref(false);
@@ -182,20 +184,14 @@ const form = reactive<Omit<SamplePayload, 'materials'> & { id: number; materials
 const statusOptions = ['全部', '未到齐', '已到齐', '跟进中物料'];
 const canSave = computed(() => canAccess(props.user, 'action_sample_save'));
 const canDelete = computed(() => canAccess(props.user, 'action_sample_delete'));
-const filtered = computed(() => {
-  const keyword = query.value.toLowerCase();
-  return samples.value.filter((sample) => {
-    if (statusFilter.value === '未到齐' && sample.completion_status !== '未到齐') return false;
-    if (statusFilter.value === '已到齐' && sample.completion_status !== '已到齐') return false;
-    if (statusFilter.value === '跟进中物料' && !sample.materials.some((item) => item.delivery_status === '跟进中')) return false;
-    if (!keyword) return true;
-    const materialText = sample.materials.map((item) => `${item.material_name} ${item.material_model} ${item.supplier_part_number} ${item.supplier_name}`).join(' ');
-    return `${sample.customer} ${sample.model} ${sample.category} ${sample.production_note} ${materialText}`.toLowerCase().includes(keyword);
-  });
-});
-const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+const pageItems = computed(() => samples.value);
 
-watch([query, statusFilter], () => { page.value = 1; });
+let filterTimer = 0;
+watch([query, statusFilter], () => {
+  page.value = 1;
+  window.clearTimeout(filterTimer);
+  filterTimer = window.setTimeout(() => { void load(); }, 250);
+});
 
 function emptyMaterial(): SampleMaterial {
   return {
@@ -267,16 +263,21 @@ async function load(): Promise<void> {
       productionApi.sampleCategories(),
       productionApi.sampleStatuses(),
       productionApi.sampleProductionStatuses(),
-      productionApi.listSamples(),
-      suppliersApi.list().catch(() => ({ items: [] as Supplier[] }))
+      productionApi.listSamples({
+        page: page.value,
+        pageSize,
+        query: query.value,
+        status: statusFilter.value === '全部' ? undefined : statusFilter.value
+      }),
+      suppliersApi.list({ all: true }).catch(() => ({ items: [] as Supplier[] }))
     ]);
     materialNames.value = nameResponse.items;
     sampleCategories.value = categoryResponse.items;
     deliveryStatuses.value = statusResponse.items;
     sampleStatusOptions.value = sampleStatusResponse.items;
     samples.value = sampleResponse.items;
+    totalSamples.value = sampleResponse.total;
     suppliers.value = supplierResponse.items;
-    if ((page.value - 1) * pageSize >= samples.value.length) page.value = 1;
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : '样品登记加载失败';
   }

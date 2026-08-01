@@ -17,11 +17,21 @@ export interface InventoryDashboardItem {
 
 export interface InventoryDashboardResponse {
   items: InventoryDashboardItem[];
+  total: number;
+  page: number;
+  page_size: number;
   summary: {
     positive_item_count: number;
     totals_by_unit: Record<string, string>;
     pending_count_count: number;
   };
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export interface CountAssignee { id: number; username: string; name: string }
@@ -94,6 +104,8 @@ export interface InventoryDashboardFilters {
   stock_status?: InventoryStockStatus;
   categories?: string[];
   supplier_ids?: number[];
+  page?: number;
+  pageSize?: number;
 }
 
 export interface InventoryCountCreatePayload {
@@ -134,6 +146,8 @@ function queryString(filters: InventoryDashboardFilters): string {
   const query = new URLSearchParams();
   if (filters.keyword) query.set('keyword', filters.keyword);
   if (filters.stock_status) query.set('stock_status', filters.stock_status);
+  if (filters.page) query.set('page', String(filters.page));
+  if (filters.pageSize) query.set('page_size', String(filters.pageSize));
   filters.categories?.forEach((value) => query.append('categories', value));
   filters.supplier_ids?.forEach((value) => query.append('supplier_ids', String(value)));
   const value = query.toString();
@@ -145,7 +159,15 @@ export const inventoryCountApi = {
   dashboardExportUrl: (filters: InventoryDashboardFilters) => `/api/production/inventory-dashboard/export${queryString(filters)}`,
   assignees: () => request<{ items: CountAssignee[] }>('/api/production/inventory-count-assignees'),
   options: () => request<{ categories: string[]; suppliers: InventoryCountSupplierOption[] }>('/api/production/inventory-count-options'),
-  list: () => request<{ items: InventoryCount[] }>('/api/production/inventory-counts'),
+  list: (params: { page?: number; pageSize?: number; query?: string; status?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.pageSize) query.set('page_size', String(params.pageSize));
+    if (params.query) query.set('q', params.query);
+    if (params.status) query.set('status', params.status);
+    const suffix = query.toString();
+    return request<PaginatedResponse<InventoryCount>>(`/api/production/inventory-counts${suffix ? `?${suffix}` : ''}`);
+  },
   get: (id: number) => request<{ count: InventoryCount }>(`/api/production/inventory-counts/${id}`),
   create: (payload: InventoryCountCreatePayload) => request<{ count: InventoryCount }>('/api/production/inventory-counts', json('POST', payload)),
   start: (id: number, version: number) => request<{ count: InventoryCount }>(`/api/production/inventory-counts/${id}/start`, json('POST', { version })),
