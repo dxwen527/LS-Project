@@ -9,7 +9,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse
 
-from ...core.paths import ATTACHMENT_DIR, DB_PATH, OUTPUT_DIR, STAMP_IMAGE, TEMPLATE_DOCX
+from ...core.paths import ATTACHMENT_DIR, DB_PATH, OUTPUT_DIR, STAMP_IMAGE, SUPPLIER_STAMP_IMAGE, TEMPLATE_DOCX
 from ...shared.files import safe_filename
 from .generator import generate_docx, output_stem_for_draft
 from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderRecord
@@ -108,7 +108,13 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
         stem = safe_filename(output_stem_for_draft(draft))
         docx_path = OUTPUT_DIR / f"{stem}.docx"
         try:
-            generate_docx(draft, TEMPLATE_DOCX, docx_path, stamp_path=STAMP_IMAGE if apply_buyer_stamp else None)
+            generate_docx(
+                draft,
+                TEMPLATE_DOCX,
+                docx_path,
+                stamp_path=STAMP_IMAGE if apply_buyer_stamp else None,
+                supplier_stamp_path=SUPPLIER_STAMP_IMAGE if apply_buyer_stamp else None,
+            )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
 

@@ -19,6 +19,12 @@ from .models import OrderDraft
 MONEY_QUANTUM = Decimal("0.01")
 CN_DIGITS = "零壹贰叁肆伍陆柒捌玖"
 TABLE_COLUMN_WIDTHS = (0.4125, 0.7146, 1.3243, 0.4396, 0.4486, 0.5896, 0.5826, 0.7701, 1.0785)
+SUPPLIER_STAMP_X_OFFSET = 1500000
+SUPPLIER_STAMP_Y_OFFSET = -520000
+BUYER_STAMP_X_OFFSET = 4450000
+BUYER_STAMP_Y_OFFSET = -900000
+SUPPLIER_STAMP_WIDTH_INCHES = 1.15
+BUYER_STAMP_WIDTH_INCHES = 1.58
 REQUIRED_DRAFT_FIELDS = (
     ("output_filename", "Word 文档名称"),
 )
@@ -173,6 +179,7 @@ def generate_docx(
     template_path: str | Path,
     output_path: str | Path,
     stamp_path: str | Path | None = None,
+    supplier_stamp_path: str | Path | None = None,
 ) -> Path:
     validate_draft_for_generation(draft)
     output = Path(output_path)
@@ -181,9 +188,8 @@ def generate_docx(
     doc = Document(str(template_path))
     _replace_header_text(doc, draft)
     _fill_items_table(doc, draft)
-    if stamp_path:
-        buyer_signature = _ensure_buyer_signature_area(doc, draft)
-        _insert_buyer_stamp(buyer_signature, stamp_path)
+    if stamp_path or supplier_stamp_path:
+        _insert_signature_stamps(doc, supplier_stamp_path, stamp_path)
     doc.save(output)
     return output
 
@@ -359,60 +365,56 @@ def _compact_layout(doc) -> None:
                     paragraph.paragraph_format.line_spacing = 0.86
 
 
-def _ensure_buyer_signature_area(doc, draft: OrderDraft):
-    paragraph = next((paragraph for paragraph in doc.paragraphs if paragraph.text.startswith("签名:")), None)
-    if paragraph is None:
-        supplier_signature_match = next(
-            (
-                (index, paragraph)
-                for index, paragraph in enumerate(doc.paragraphs)
-                if paragraph.text.startswith("供方：") and "签名(盖章)" in paragraph.text
-            ),
-            None,
+def _insert_signature_stamps(doc, supplier_stamp_path: str | Path | None, buyer_stamp_path: str | Path | None) -> None:
+    paragraph = _stamp_anchor_paragraph(doc)
+    if supplier_stamp_path:
+        _insert_floating_stamp(
+            paragraph,
+            supplier_stamp_path,
+            SUPPLIER_STAMP_X_OFFSET,
+            SUPPLIER_STAMP_Y_OFFSET,
+            SUPPLIER_STAMP_WIDTH_INCHES,
         )
-        if supplier_signature_match is not None:
-            supplier_index, supplier_signature = supplier_signature_match
-            buyer_signature = next(
-                (candidate for candidate in reversed(doc.paragraphs[:supplier_index]) if not candidate.text.strip()),
-                None,
-            )
-            if buyer_signature is None:
-                new_paragraph = OxmlElement("w:p")
-                supplier_signature._p.addprevious(new_paragraph)
-                buyer_signature = Paragraph(new_paragraph, supplier_signature._parent)
-            _set_paragraph_text(buyer_signature, f"需方：{draft.header.buyer_name} 签名(盖章)")
-            return buyer_signature
-    if paragraph is None:
-        supplier_index = next(
-            index
-            for index, paragraph in enumerate(doc.paragraphs)
+    if buyer_stamp_path:
+        _insert_floating_stamp(
+            paragraph,
+            buyer_stamp_path,
+            BUYER_STAMP_X_OFFSET,
+            BUYER_STAMP_Y_OFFSET,
+            BUYER_STAMP_WIDTH_INCHES,
+        )
+
+
+def _stamp_anchor_paragraph(doc):
+    paragraph = next(
+        (
+            paragraph
+            for paragraph in doc.paragraphs
             if paragraph.text.startswith("供方：") and "签名(盖章)" in paragraph.text
-        )
-        paragraph = next(paragraph for paragraph in reversed(doc.paragraphs[:supplier_index]) if not paragraph.text.strip())
-    signature_date = draft.header.buyer_signature_date or draft.header.order_date
-    if paragraph.text.startswith("签名:"):
-        _set_paragraph_text(paragraph, f"签名:        {draft.header.buyer_contact}                                   签名")
-        date_paragraph = next((p for p in doc.paragraphs if p.text.startswith("日期:")), None)
-        if date_paragraph is not None:
-            _set_paragraph_text(
-                date_paragraph,
-                f"日期:        {signature_date}                                                   日期:{draft.header.supplier_signature_date}",
-            )
-    else:
-        _set_paragraph_text(paragraph, f"日期：{signature_date}")
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    return paragraph
+        ),
+        None,
+    )
+    if paragraph is not None:
+        return paragraph
+    paragraph = next((paragraph for paragraph in reversed(doc.paragraphs) if paragraph.text.strip()), None)
+    return paragraph or doc.add_paragraph()
 
 
-def _insert_buyer_stamp(paragraph, stamp_path: str | Path) -> None:
+def _insert_floating_stamp(
+    paragraph,
+    stamp_path: str | Path,
+    horizontal_offset: int,
+    vertical_offset: int,
+    width_inches: float,
+) -> None:
     stamp = Path(stamp_path)
     if not stamp.exists():
         return
-    picture = paragraph.add_run().add_picture(str(stamp), width=Inches(1.15))
-    _anchor_stamp(picture)
+    picture = paragraph.add_run().add_picture(str(stamp), width=Inches(width_inches))
+    _anchor_stamp(picture, horizontal_offset, vertical_offset)
 
 
-def _anchor_stamp(picture) -> None:
+def _anchor_stamp(picture, horizontal_offset: int, vertical_offset: int) -> None:
     anchor = picture._inline
     anchor.tag = qn("wp:anchor")
     for name, value in {
@@ -434,15 +436,15 @@ def _anchor_stamp(picture) -> None:
     simple_pos.set("y", "0")
 
     position_h = OxmlElement("wp:positionH")
-    position_h.set("relativeFrom", "column")
+    position_h.set("relativeFrom", "page")
     offset_h = OxmlElement("wp:posOffset")
-    offset_h.text = "1020000"
+    offset_h.text = str(horizontal_offset)
     position_h.append(offset_h)
 
     position_v = OxmlElement("wp:positionV")
     position_v.set("relativeFrom", "paragraph")
     offset_v = OxmlElement("wp:posOffset")
-    offset_v.text = "-500000"
+    offset_v.text = str(vertical_offset)
     position_v.append(offset_v)
 
     anchor.insert(0, simple_pos)

@@ -639,7 +639,7 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertFalse(payload["editable"])
             self.assertIsNone(payload["draft"])
 
-    def test_save_word_overwrites_word_updates_draft_and_can_stamp(self):
+    def test_save_word_overwrites_word_updates_draft_and_overlays_stamps(self):
         with TemporaryDirectory() as tmpdir:
             store = OrderStore(Path(tmpdir) / "orders.sqlite3")
             output_dir = Path(tmpdir) / "generated"
@@ -688,9 +688,26 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(payload["record"]["generated_files"]["docx"], "/downloads/盖章测试.docx")
             self.assertEqual(payload["record"]["source_pdf"], "")
 
-            doc = Document(output_dir / "盖章测试.docx")
-            signature = next(paragraph for paragraph in doc.paragraphs if paragraph.text.startswith("需方：") and "签名(盖章)" in paragraph.text)
-            self.assertIn("wp:anchor", signature._p.xml)
+            docx_file = output_dir / "盖章测试.docx"
+            doc = Document(docx_file)
+            self.assertFalse(
+                any(paragraph.text.startswith("需方：") and "签名(盖章)" in paragraph.text for paragraph in doc.paragraphs)
+            )
+            with docx_file.open("rb") as handle:
+                package = BytesIO(handle.read())
+            import zipfile
+
+            with zipfile.ZipFile(package) as archive:
+                document_xml = archive.read("word/document.xml").decode("utf-8")
+                media_files = [name for name in archive.namelist() if name.startswith("word/media/")]
+            self.assertGreaterEqual(document_xml.count("<wp:anchor"), 2)
+            self.assertIn('relativeFrom="page"><wp:posOffset>1500000</wp:posOffset>', document_xml)
+            self.assertIn('relativeFrom="page"><wp:posOffset>4450000</wp:posOffset>', document_xml)
+            self.assertIn('relativeFrom="paragraph"><wp:posOffset>-520000</wp:posOffset>', document_xml)
+            self.assertIn('relativeFrom="paragraph"><wp:posOffset>-900000</wp:posOffset>', document_xml)
+            self.assertIn('<wp:extent cx="1051560"', document_xml)
+            self.assertIn('<wp:extent cx="1444752"', document_xml)
+            self.assertGreaterEqual(len(media_files), 2)
             detail = client.get(f"/api/contracts/orders/{created['id']}").json()
             self.assertEqual(detail["draft"]["remark"], "盖章后备注")
             self.assertTrue(detail["editable"])

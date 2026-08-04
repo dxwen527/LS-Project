@@ -3,7 +3,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE_DOCX = ROOT / "隆深-鑫品德LC043011SBI1-150.docx"
-STAMP_IMAGE = ROOT / "backend" / "app" / "assets" / "mock_buyer_stamp.png"
+SUPPLIER_STAMP_IMAGE = ROOT / "backend" / "app" / "assets" / "鑫品德印章.png"
+STAMP_IMAGE = ROOT / "backend" / "app" / "assets" / "隆深印章.png"
 APP_DATA = ROOT / "app_data"
 OUTPUT_DIR = APP_DATA / "generated"
 ATTACHMENT_DIR = APP_DATA / "attachments"
