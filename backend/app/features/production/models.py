@@ -25,6 +25,9 @@ INVENTORY_NAMES = (
 
 INVENTORY_UNITS = ("PCS", "瓶", "卷", "套")
 INVENTORY_MOVEMENT_TYPES = ("入库", "出库", "调整")
+FINISHED_GOODS_BUSINESS_TYPES = ("出货", "退货", "售后补货")
+FINISHED_GOODS_STATUSES = ("草稿", "已确认", "已作废")
+FINISHED_GOODS_PRODUCT_CATEGORIES = ("模组", "总成")
 SAMPLE_DELIVERY_STATUSES = ("已完成", "跟进中")
 SAMPLE_CATEGORIES = ("LCM", "ZC")
 SAMPLE_MATERIAL_NAMES = ("LCD", "IC", "FPC", "BL", "OCA", "盖板")
@@ -147,6 +150,131 @@ class InventoryMovement:
             after = amount
             change = after - before
         return (_format_decimal(change), _format_decimal(before), _format_decimal(after))
+
+
+@dataclass
+class FinishedGoodsRecordItem:
+    product_name: str
+    product_model: str
+    product_category: str
+    quantity: str
+    unit: str = "PCS"
+    remark: str = ""
+    inventory_item_id: int | None = None
+    id: int | None = None
+    record_id: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FinishedGoodsRecordItem":
+        return cls(
+            id=data.get("id"),
+            record_id=data.get("record_id"),
+            inventory_item_id=_int_value(data.get("inventory_item_id")) or None,
+            product_name=str(data.get("product_name", "")).strip(),
+            product_model=str(data.get("product_model", "")).strip(),
+            product_category=str(data.get("product_category", "")).strip(),
+            quantity=str(data.get("quantity", "")).strip(),
+            unit=str(data.get("unit", "PCS") or "PCS").strip(),
+            remark=str(data.get("remark", "")).strip(),
+        )
+
+    def validate_required(self) -> None:
+        if not all([self.product_name, self.product_model, self.product_category, self.quantity, self.unit]):
+            raise ValueError("请填写产品名称、型号、类别、数量和单位")
+        if self.product_category not in FINISHED_GOODS_PRODUCT_CATEGORIES:
+            raise ValueError("产品类别不在允许范围内")
+        self.quantity = _normalize_positive_decimal(self.quantity, "数量")
+
+
+@dataclass
+class FinishedGoodsAttachment:
+    record_id: int
+    filename: str
+    stored_filename: str
+    id: int | None = None
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class FinishedGoodsRecord:
+    business_type: str
+    business_date: str
+    document_no: str
+    customer_name: str
+    items: list[FinishedGoodsRecordItem]
+    status: str = "草稿"
+    contact_name: str = ""
+    contact_phone: str = ""
+    operator: str = ""
+    remark: str = ""
+    issue_reason: str = ""
+    id: int | None = None
+    record_no: str = ""
+    total_quantity: str = "0"
+    item_count: int = 0
+    attachment_count: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["total_quantity"] = self.total_quantity_value() if self.items else self.total_quantity
+        payload["item_count"] = len(self.items) if self.items else self.item_count
+        return payload
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "FinishedGoodsRecord":
+        return cls(
+            id=data.get("id"),
+            record_no=str(data.get("record_no", "")).strip(),
+            business_type=str(data.get("business_type", "")).strip(),
+            status=str(data.get("status", "草稿") or "草稿").strip(),
+            business_date=str(data.get("business_date", "")).strip(),
+            document_no=str(data.get("document_no", "")).strip(),
+            customer_name=str(data.get("customer_name", "")).strip(),
+            contact_name=str(data.get("contact_name", "")).strip(),
+            contact_phone=str(data.get("contact_phone", "")).strip(),
+            operator=str(data.get("operator", "")).strip(),
+            remark=str(data.get("remark", "")).strip(),
+            issue_reason=str(data.get("issue_reason", "")).strip(),
+            items=[FinishedGoodsRecordItem.from_dict(item) for item in data.get("items", [])],
+            total_quantity=str(data.get("total_quantity", "0") or "0"),
+            item_count=_int_value(data.get("item_count")),
+            attachment_count=_int_value(data.get("attachment_count")),
+            created_at=str(data.get("created_at", "")),
+            updated_at=str(data.get("updated_at", "")),
+        )
+
+    def validate_required(self) -> None:
+        if not all([self.business_type, self.status, self.business_date, self.document_no, self.customer_name]):
+            raise ValueError("请填写业务类型、状态、业务日期、单号和客户名称")
+        if self.business_type not in FINISHED_GOODS_BUSINESS_TYPES:
+            raise ValueError("业务类型不在允许范围内")
+        if self.status not in FINISHED_GOODS_STATUSES:
+            raise ValueError("状态不在允许范围内")
+        if not self.items:
+            raise ValueError("请至少填写一条成品明细")
+        for item in self.items:
+            item.validate_required()
+        self.total_quantity = self.total_quantity_value()
+        self.item_count = len(self.items)
+
+    def total_quantity_value(self) -> str:
+        total = Decimal("0")
+        for item in self.items:
+            if not item.quantity:
+                continue
+            try:
+                total += Decimal(str(item.quantity))
+            except (InvalidOperation, ValueError):
+                continue
+        return _format_decimal(total)
 
 
 @dataclass

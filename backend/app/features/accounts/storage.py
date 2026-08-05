@@ -22,6 +22,7 @@ PERMISSION_CATALOG = [
     {"codename": "nav_production_samples", "name": "样品登记", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_production_movements", "name": "出入库管理", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_production_inventory_count", "name": "库存盘点", "kind": "menu", "group": "生产管理"},
+    {"codename": "nav_production_finished_goods", "name": "成品流转记录", "kind": "menu", "group": "生产管理"},
     {"codename": "nav_accounts_users", "name": "用户管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_roles", "name": "角色管理", "kind": "menu", "group": "账号管理"},
     {"codename": "nav_accounts_permissions", "name": "权限管理", "kind": "menu", "group": "账号管理"},
@@ -47,6 +48,12 @@ PERMISSION_CATALOG = [
     {"codename": "action_inventory_count_submit", "name": "提交盘点审核", "kind": "action", "group": "库存盘点"},
     {"codename": "action_inventory_count_review", "name": "退回和审核盘点单", "kind": "action", "group": "库存盘点"},
     {"codename": "action_inventory_count_export", "name": "导出库存和盘点结果", "kind": "action", "group": "库存盘点"},
+    {"codename": "action_finished_goods_save", "name": "新增和编辑成品流转记录", "kind": "action", "group": "成品流转记录"},
+    {"codename": "action_finished_goods_confirm", "name": "确认成品流转记录", "kind": "action", "group": "成品流转记录"},
+    {"codename": "action_finished_goods_void", "name": "作废成品流转记录", "kind": "action", "group": "成品流转记录"},
+    {"codename": "action_finished_goods_delete", "name": "删除草稿成品流转记录", "kind": "action", "group": "成品流转记录"},
+    {"codename": "action_finished_goods_attachment", "name": "管理成品流转附件", "kind": "action", "group": "成品流转记录"},
+    {"codename": "action_finished_goods_export", "name": "导出成品流转记录", "kind": "action", "group": "成品流转记录"},
 ]
 
 ALL_PERMISSION_CODES = [item["codename"] for item in PERMISSION_CATALOG]

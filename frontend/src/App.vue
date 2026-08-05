@@ -44,7 +44,7 @@ const { user, checking, setUser, logout } = useAuth();
 const activeModule = ref<'contract' | 'purchase' | 'production' | 'accounts'>('contract');
 const contractView = ref<'new' | 'history'>('new');
 const purchaseView = ref<'orders' | 'suppliers'>('orders');
-const productionView = ref<'inventory' | 'bom' | 'samples' | 'movements' | 'counts'>('inventory');
+const productionView = ref<'inventory' | 'bom' | 'samples' | 'movements' | 'finishedGoods' | 'counts'>('inventory');
 const accountView = ref<'users' | 'roles' | 'permissions'>('users');
 
 function can(permission: string): boolean {
@@ -71,8 +71,8 @@ function openPurchase(view: 'orders' | 'suppliers'): void {
   purchaseView.value = view;
 }
 
-function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts'): void {
-  const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom', samples: 'nav_production_samples', movements: 'nav_production_movements', counts: 'nav_production_inventory_count' }[view];
+function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'finishedGoods' | 'counts'): void {
+  const permission = { inventory: 'nav_production_inventory', bom: 'nav_production_bom', samples: 'nav_production_samples', movements: 'nav_production_movements', finishedGoods: 'nav_production_finished_goods', counts: 'nav_production_inventory_count' }[view];
   if (!can(permission)) return;
   activeModule.value = 'production';
   productionView.value = view;
@@ -81,7 +81,7 @@ function openProduction(view: 'inventory' | 'bom' | 'samples' | 'movements' | 'c
 function selectLanding(): void {
   if (can('nav_contract_new') || can('nav_contract_history')) openContract(firstAccessibleContractView(user.value));
   else if (can('nav_purchase_orders') || can('nav_reconciliation')) openPurchase(firstAccessiblePurchaseView(user.value));
-  else if (can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_inventory_count')) openProduction(firstAccessibleProductionView(user.value));
+  else if (can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_finished_goods') || can('nav_production_inventory_count')) openProduction(firstAccessibleProductionView(user.value));
   else openAccount(firstAccessibleAccountView(user.value));
 }
 

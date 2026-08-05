@@ -72,6 +72,11 @@ type ListQueryParams = ListParams & {
   status?: string;
   movement_type?: string;
   business_date?: string;
+  business_type?: string;
+  date_from?: string;
+  date_to?: string;
+  product?: string;
+  issue_reason?: string;
 };
 
 export interface BomPayload {
@@ -100,6 +105,8 @@ export interface BomExpansionRow {
 export type SampleDeliveryStatus = '已完成' | '跟进中';
 export type SampleStatus = '跟进中' | '已出样' | '已量产';
 export type InventoryMovementType = '入库' | '出库' | '调整';
+export type FinishedGoodsBusinessType = '出货' | '退货' | '售后补货';
+export type FinishedGoodsStatus = '草稿' | '已确认' | '已作废';
 
 export interface SampleMaterial {
   id?: number;
@@ -163,6 +170,63 @@ export interface InventoryMovementPayload {
   remark: string;
 }
 
+export interface FinishedGoodsItem {
+  id?: number;
+  record_id?: number;
+  inventory_item_id: number | null;
+  product_name: string;
+  product_model: string;
+  product_category: '模组' | '总成';
+  quantity: string;
+  unit: string;
+  remark: string;
+}
+
+export interface FinishedGoodsRecord {
+  id: number;
+  record_no: string;
+  business_type: FinishedGoodsBusinessType;
+  status: FinishedGoodsStatus;
+  business_date: string;
+  document_no: string;
+  customer_name: string;
+  contact_name: string;
+  contact_phone: string;
+  operator: string;
+  remark: string;
+  issue_reason: string;
+  items: FinishedGoodsItem[];
+  total_quantity: string;
+  item_count: number;
+  attachment_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type FinishedGoodsPayload = Omit<FinishedGoodsRecord, 'id' | 'record_no' | 'total_quantity' | 'item_count' | 'attachment_count' | 'created_at' | 'updated_at'>;
+
+export interface FinishedGoodsAttachment {
+  id: number;
+  record_id: number;
+  filename: string;
+  stored_filename: string;
+  created_at: string;
+}
+
+export interface FinishedGoodsSummary {
+  month_shipment_quantity: string;
+  month_return_quantity: string;
+  month_after_sales_quantity: string;
+  draft_count: number;
+}
+
+export type FinishedGoodsListResponse = PaginatedResponse<FinishedGoodsRecord> & {
+  summary: FinishedGoodsSummary;
+  customer_summary: Array<{ customer_name: string; quantity: string; record_count: number }>;
+  product_summary: Array<{ product_name: string; product_model: string; quantity: string; record_count: number }>;
+  reason_summary: Array<{ issue_reason: string; quantity: string; record_count: number }>;
+};
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { credentials: 'include', ...options });
   const payload = await response.json().catch(() => ({}));
@@ -195,6 +259,8 @@ export const productionApi = {
   units: () => request<{ items: string[] }>('/api/production/inventory-units'),
   movementTypes: () => request<{ items: InventoryMovementType[] }>('/api/production/inventory-movement-types'),
   movementItems: () => request<{ items: InventoryItem[] }>('/api/production/inventory-movement-items'),
+  finishedGoodsBusinessTypes: () => request<{ items: FinishedGoodsBusinessType[] }>('/api/production/finished-goods-business-types'),
+  finishedGoodsStatuses: () => request<{ items: FinishedGoodsStatus[] }>('/api/production/finished-goods-statuses'),
   sampleMaterialNames: () => request<{ items: string[] }>('/api/production/sample-material-names'),
   sampleCategories: () => request<{ items: string[] }>('/api/production/sample-categories'),
   sampleStatuses: () => request<{ items: SampleDeliveryStatus[] }>('/api/production/sample-statuses'),
@@ -216,5 +282,22 @@ export const productionApi = {
   deleteSample: (id: number) => request<{ ok: boolean }>(`/api/production/samples/${id}`, { method: 'DELETE' }),
   listMovements: (params: ListParams & { movement_type?: string; business_date?: string } = {}) => request<PaginatedResponse<InventoryMovement>>(`/api/production/inventory-movements${listQuery(params)}`),
   createMovement: (payload: InventoryMovementPayload) => request<{ movement: InventoryMovement }>('/api/production/inventory-movements', json('POST', payload)),
-  deleteMovement: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-movements/${id}`, { method: 'DELETE' })
+  deleteMovement: (id: number) => request<{ ok: boolean }>(`/api/production/inventory-movements/${id}`, { method: 'DELETE' }),
+  listFinishedGoods: (params: ListParams & { business_type?: string; status?: string; date_from?: string; date_to?: string; product?: string; issue_reason?: string } = {}) => request<FinishedGoodsListResponse>(`/api/production/finished-goods-records${listQuery(params)}`),
+  getFinishedGoods: (id: number) => request<{ record: FinishedGoodsRecord; attachments: FinishedGoodsAttachment[] }>(`/api/production/finished-goods-records/${id}`),
+  createFinishedGoods: (payload: FinishedGoodsPayload) => request<{ record: FinishedGoodsRecord }>('/api/production/finished-goods-records', json('POST', payload)),
+  updateFinishedGoods: (id: number, payload: FinishedGoodsPayload) => request<{ record: FinishedGoodsRecord }>(`/api/production/finished-goods-records/${id}`, json('PATCH', payload)),
+  confirmFinishedGoods: (id: number) => request<{ record: FinishedGoodsRecord }>(`/api/production/finished-goods-records/${id}/confirm`, json('POST')),
+  voidFinishedGoods: (id: number) => request<{ record: FinishedGoodsRecord }>(`/api/production/finished-goods-records/${id}/void`, json('POST')),
+  deleteFinishedGoods: (id: number) => request<{ ok: boolean }>(`/api/production/finished-goods-records/${id}`, { method: 'DELETE' }),
+  customerNames: (query = '') => request<{ items: string[] }>(`/api/production/finished-goods-records/customer-names${query ? `?q=${encodeURIComponent(query)}` : ''}`),
+  listFinishedGoodsAttachments: (id: number) => request<{ items: FinishedGoodsAttachment[] }>(`/api/production/finished-goods-records/${id}/attachments`),
+  uploadFinishedGoodsAttachment: (id: number, file: File) => {
+    const data = new FormData();
+    data.append('file', file);
+    return request<{ attachment: FinishedGoodsAttachment }>(`/api/production/finished-goods-records/${id}/attachments`, { method: 'POST', body: data });
+  },
+  finishedGoodsAttachmentDownloadUrl: (id: number, attachmentId: number) => `/api/production/finished-goods-records/${id}/attachments/${attachmentId}/download`,
+  deleteFinishedGoodsAttachment: (id: number, attachmentId: number) => request<{ ok: boolean }>(`/api/production/finished-goods-records/${id}/attachments/${attachmentId}`, { method: 'DELETE' }),
+  exportFinishedGoodsUrl: (params: ListParams & { business_type?: string; status?: string; date_from?: string; date_to?: string; product?: string; issue_reason?: string } = {}) => `/api/production/finished-goods-records/export${listQuery(params)}`
 };

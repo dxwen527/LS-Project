@@ -8,7 +8,7 @@ from typing import Any
 
 from ...core.database import DatabaseConfig, is_integrity_error, mysql_connection, normalize_database_config
 from ...shared.pagination import normalized_page
-from .models import BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
+from .models import FinishedGoodsAttachment, FinishedGoodsRecord, FinishedGoodsRecordItem, BomComponent, BomRecord, InventoryItem, InventoryMovement, SampleMaterial, SampleRecord
 
 
 class DuplicateInventoryCodeError(ValueError):
@@ -749,6 +749,244 @@ class InventoryStore:
             conn.commit()
         return result.rowcount == 1
 
+    def list_finished_goods_records_page(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        query: str = "",
+        product: str = "",
+        business_type: str = "",
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        issue_reason: str = "",
+    ) -> tuple[list[FinishedGoodsRecord], int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        page, page_size, offset = normalized_page(page, page_size)
+        where, params = self._finished_goods_filters(query, product, business_type, status, date_from, date_to, issue_reason)
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS total FROM finished_goods_records r {where}", params).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT r.id, r.record_no, r.business_type, r.status, r.business_date, r.document_no,
+                       r.customer_name, r.contact_name, r.contact_phone, r.operator, r.remark,
+                       r.issue_reason, r.created_at, r.updated_at,
+                       COUNT(DISTINCT i.id) AS item_count,
+                       COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS total_quantity,
+                       COUNT(DISTINCT a.id) AS attachment_count
+                FROM finished_goods_records r
+                LEFT JOIN finished_goods_record_items i ON i.record_id = r.id
+                LEFT JOIN finished_goods_attachments a ON a.record_id = r.id
+                {where}
+                GROUP BY r.id, r.record_no, r.business_type, r.status, r.business_date, r.document_no,
+                         r.customer_name, r.contact_name, r.contact_phone, r.operator, r.remark,
+                         r.issue_reason, r.created_at, r.updated_at
+                ORDER BY r.business_date DESC, r.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            records = [self._row_to_finished_goods_record(conn, row, include_items=False) for row in rows]
+            summary = self._finished_goods_summary(conn, where, params)
+            return (
+                records,
+                int(total_row["total"] if total_row else 0),
+                summary,
+                self._finished_goods_customer_summary(conn, where, params),
+                self._finished_goods_product_summary(conn, where, params),
+                self._finished_goods_reason_summary(conn, where, params),
+            )
+
+    def list_finished_goods_export_rows(
+        self,
+        query: str = "",
+        product: str = "",
+        business_type: str = "",
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        issue_reason: str = "",
+    ) -> list[dict[str, Any]]:
+        where, params = self._finished_goods_filters(query, product, business_type, status, date_from, date_to, issue_reason)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT r.record_no, r.business_type, r.status, r.business_date, r.document_no,
+                       r.customer_name, r.contact_name, r.contact_phone, r.operator, r.issue_reason,
+                       r.remark AS record_remark, i.product_name, i.product_model, i.product_category,
+                       i.quantity, i.unit, i.remark AS item_remark
+                FROM finished_goods_records r
+                JOIN finished_goods_record_items i ON i.record_id = r.id
+                {where}
+                ORDER BY r.business_date DESC, r.id DESC, i.id ASC
+                """,
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_finished_goods_customer_names(self, query: str = "") -> list[str]:
+        keyword = query.strip()
+        params: list[Any] = []
+        where = ""
+        if keyword:
+            where = "WHERE customer_name LIKE ?"
+            params.append(f"%{keyword}%")
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT customer_name
+                FROM finished_goods_records
+                {where}
+                ORDER BY customer_name ASC
+                LIMIT 20
+                """,
+                params,
+            ).fetchall()
+            return [row["customer_name"] for row in rows if row["customer_name"]]
+
+    def get_finished_goods_record(self, record_id: int) -> FinishedGoodsRecord | None:
+        with self._connect() as conn:
+            row = self._get_finished_goods_record_row(conn, record_id)
+            return self._row_to_finished_goods_record(conn, row, include_items=True) if row else None
+
+    def create_finished_goods_record(self, record: FinishedGoodsRecord) -> FinishedGoodsRecord:
+        record.validate_required()
+        with self._connect() as conn:
+            self._validate_finished_goods_items(conn, record)
+            timestamp_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+            cursor = conn.execute(
+                f"""
+                INSERT INTO finished_goods_records (
+                    record_no, business_type, status, business_date, document_no,
+                    customer_name, contact_name, contact_phone, operator, remark,
+                    issue_reason, created_at, updated_at
+                ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {timestamp_sql}, {timestamp_sql})
+                """,
+                (
+                    record.business_type,
+                    record.status,
+                    record.business_date,
+                    record.document_no,
+                    record.customer_name,
+                    record.contact_name,
+                    record.contact_phone,
+                    record.operator,
+                    record.remark,
+                    record.issue_reason,
+                ),
+            )
+            record_id = int(cursor.lastrowid)
+            conn.execute("UPDATE finished_goods_records SET record_no = ? WHERE id = ?", (f"FG{record_id:08d}", record_id))
+            self._replace_finished_goods_items(conn, record_id, record.items)
+            conn.commit()
+            return self._row_to_finished_goods_record(conn, self._get_finished_goods_record_row(conn, record_id), include_items=True)
+
+    def update_finished_goods_record(self, record_id: int, record: FinishedGoodsRecord) -> FinishedGoodsRecord | None:
+        record.validate_required()
+        with self._connect() as conn:
+            existing = self._get_finished_goods_record_row(conn, record_id)
+            if existing is None:
+                return None
+            if existing["status"] != "草稿":
+                raise ValueError("只有草稿状态可以编辑")
+            self._validate_finished_goods_items(conn, record)
+            updated_at_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+            conn.execute(
+                f"""
+                UPDATE finished_goods_records
+                SET business_type = ?, status = ?, business_date = ?, document_no = ?,
+                    customer_name = ?, contact_name = ?, contact_phone = ?, operator = ?,
+                    remark = ?, issue_reason = ?, updated_at = {updated_at_sql}
+                WHERE id = ?
+                """,
+                (
+                    record.business_type,
+                    record.status,
+                    record.business_date,
+                    record.document_no,
+                    record.customer_name,
+                    record.contact_name,
+                    record.contact_phone,
+                    record.operator,
+                    record.remark,
+                    record.issue_reason,
+                    record_id,
+                ),
+            )
+            self._replace_finished_goods_items(conn, record_id, record.items)
+            conn.commit()
+            return self._row_to_finished_goods_record(conn, self._get_finished_goods_record_row(conn, record_id), include_items=True)
+
+    def set_finished_goods_status(self, record_id: int, status: str) -> FinishedGoodsRecord | None:
+        if status not in {"已确认", "已作废"}:
+            raise ValueError("状态不在允许范围内")
+        with self._connect() as conn:
+            existing = self._get_finished_goods_record_row(conn, record_id)
+            if existing is None:
+                return None
+            if existing["status"] == "已作废":
+                raise ValueError("已作废记录不能变更状态")
+            updated_at_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+            conn.execute(f"UPDATE finished_goods_records SET status = ?, updated_at = {updated_at_sql} WHERE id = ?", (status, record_id))
+            conn.commit()
+            return self._row_to_finished_goods_record(conn, self._get_finished_goods_record_row(conn, record_id), include_items=True)
+
+    def delete_finished_goods_record(self, record_id: int) -> bool:
+        with self._connect() as conn:
+            existing = self._get_finished_goods_record_row(conn, record_id)
+            if existing is None:
+                return False
+            if existing["status"] != "草稿":
+                raise ValueError("只有草稿状态可以删除")
+            result = conn.execute("DELETE FROM finished_goods_records WHERE id = ?", (record_id,))
+            conn.commit()
+            return result.rowcount == 1
+
+    def save_finished_goods_attachment(self, attachment: FinishedGoodsAttachment) -> FinishedGoodsAttachment:
+        with self._connect() as conn:
+            if self._get_finished_goods_record_row(conn, attachment.record_id) is None:
+                raise ValueError("成品流转记录不存在")
+            created_at_sql = "CURRENT_TIMESTAMP" if self.database.backend == "mysql" else "datetime('now', 'localtime')"
+            cursor = conn.execute(
+                f"""
+                INSERT INTO finished_goods_attachments (record_id, filename, stored_filename, created_at)
+                VALUES (?, ?, ?, {created_at_sql})
+                """,
+                (attachment.record_id, attachment.filename, attachment.stored_filename),
+            )
+            conn.commit()
+            saved = self._get_finished_goods_attachment_row(conn, int(cursor.lastrowid))
+            return self._row_to_finished_goods_attachment(saved)
+
+    def list_finished_goods_attachments(self, record_id: int) -> list[FinishedGoodsAttachment]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, record_id, filename, stored_filename, created_at
+                FROM finished_goods_attachments
+                WHERE record_id = ?
+                ORDER BY id DESC
+                """,
+                (record_id,),
+            ).fetchall()
+            return [self._row_to_finished_goods_attachment(row) for row in rows]
+
+    def delete_finished_goods_attachment(self, record_id: int, attachment_id: int) -> FinishedGoodsAttachment | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, record_id, filename, stored_filename, created_at
+                FROM finished_goods_attachments
+                WHERE id = ? AND record_id = ?
+                """,
+                (attachment_id, record_id),
+            ).fetchone()
+            if row is None:
+                return None
+            attachment = self._row_to_finished_goods_attachment(row)
+            conn.execute("DELETE FROM finished_goods_attachments WHERE id = ?", (attachment_id,))
+            conn.commit()
+            return attachment
+
     def expand_bom(self, bom_id: int, quantity: str) -> list[dict]:
         try:
             root_quantity = Decimal(str(quantity).strip())
@@ -886,6 +1124,64 @@ class InventoryStore:
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS finished_goods_records (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        record_no VARCHAR(64) NOT NULL DEFAULT '',
+                        business_type VARCHAR(64) NOT NULL,
+                        status VARCHAR(64) NOT NULL DEFAULT '草稿',
+                        business_date VARCHAR(64) NOT NULL,
+                        document_no VARCHAR(255) NOT NULL,
+                        customer_name VARCHAR(255) NOT NULL,
+                        contact_name VARCHAR(255) NOT NULL DEFAULT '',
+                        contact_phone VARCHAR(64) NOT NULL DEFAULT '',
+                        operator VARCHAR(255) NOT NULL DEFAULT '',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        issue_reason VARCHAR(1024) NOT NULL DEFAULT '',
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        updated_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_finished_goods_business_date (business_date),
+                        KEY idx_finished_goods_customer_name (customer_name),
+                        KEY idx_finished_goods_status (status)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS finished_goods_record_items (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        record_id BIGINT UNSIGNED NOT NULL,
+                        inventory_item_id BIGINT UNSIGNED NULL,
+                        product_name VARCHAR(255) NOT NULL,
+                        product_model VARCHAR(255) NOT NULL,
+                        product_category VARCHAR(64) NOT NULL,
+                        quantity VARCHAR(64) NOT NULL,
+                        unit VARCHAR(64) NOT NULL DEFAULT 'PCS',
+                        remark VARCHAR(1024) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_finished_goods_items_record_id (record_id),
+                        KEY idx_finished_goods_items_inventory_item_id (inventory_item_id),
+                        CONSTRAINT fk_finished_goods_items_record_id FOREIGN KEY (record_id) REFERENCES finished_goods_records (id) ON DELETE CASCADE,
+                        CONSTRAINT fk_finished_goods_items_inventory_item_id FOREIGN KEY (inventory_item_id) REFERENCES inventory_items (id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS finished_goods_attachments (
+                        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        record_id BIGINT UNSIGNED NOT NULL,
+                        filename VARCHAR(255) NOT NULL,
+                        stored_filename VARCHAR(512) NOT NULL,
+                        created_at VARCHAR(64) NOT NULL DEFAULT '',
+                        PRIMARY KEY (id),
+                        KEY idx_finished_goods_attachments_record_id (record_id),
+                        CONSTRAINT fk_finished_goods_attachments_record_id FOREIGN KEY (record_id) REFERENCES finished_goods_records (id) ON DELETE CASCADE
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+                    """
+                )
                 self._ensure_mysql_sample_columns(conn)
                 self._ensure_mysql_inventory_movement_columns(conn)
                 conn.commit()
@@ -971,6 +1267,40 @@ class InventoryStore:
                     remark TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
                 );
+                CREATE TABLE IF NOT EXISTS finished_goods_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_no TEXT NOT NULL DEFAULT '',
+                    business_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT '草稿',
+                    business_date TEXT NOT NULL,
+                    document_no TEXT NOT NULL,
+                    customer_name TEXT NOT NULL,
+                    contact_name TEXT NOT NULL DEFAULT '',
+                    contact_phone TEXT NOT NULL DEFAULT '',
+                    operator TEXT NOT NULL DEFAULT '',
+                    remark TEXT NOT NULL DEFAULT '',
+                    issue_reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
+                CREATE TABLE IF NOT EXISTS finished_goods_record_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id INTEGER NOT NULL REFERENCES finished_goods_records(id) ON DELETE CASCADE,
+                    inventory_item_id INTEGER REFERENCES inventory_items(id),
+                    product_name TEXT NOT NULL,
+                    product_model TEXT NOT NULL,
+                    product_category TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    unit TEXT NOT NULL DEFAULT 'PCS',
+                    remark TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS finished_goods_attachments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id INTEGER NOT NULL REFERENCES finished_goods_records(id) ON DELETE CASCADE,
+                    filename TEXT NOT NULL,
+                    stored_filename TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+                );
                 """
             )
             self._ensure_sqlite_inventory_movement_columns(conn)
@@ -984,6 +1314,7 @@ class InventoryStore:
             raise ValueError("SQLite database path is required")
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
     def _has_category_column(self, conn: sqlite3.Connection) -> bool:
@@ -1092,6 +1423,136 @@ class InventoryStore:
             """
         )
 
+    def _finished_goods_filters(
+        self,
+        query: str,
+        product: str,
+        business_type: str,
+        status: str,
+        date_from: str,
+        date_to: str,
+        issue_reason: str,
+    ) -> tuple[str, list[Any]]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if status:
+            conditions.append("r.status = ?")
+            params.append(status)
+        else:
+            conditions.append("r.status <> '已作废'")
+        if business_type:
+            conditions.append("r.business_type = ?")
+            params.append(business_type)
+        if date_from:
+            conditions.append("r.business_date >= ?")
+            params.append(date_from)
+        if date_to:
+            conditions.append("r.business_date <= ?")
+            params.append(date_to)
+        keyword = query.strip()
+        if keyword:
+            like = f"%{keyword}%"
+            conditions.append("(r.record_no LIKE ? OR r.document_no LIKE ? OR r.customer_name LIKE ? OR r.operator LIKE ? OR r.remark LIKE ? OR r.issue_reason LIKE ?)")
+            params.extend([like, like, like, like, like, like])
+        product_keyword = product.strip()
+        if product_keyword:
+            like = f"%{product_keyword}%"
+            conditions.append(
+                """
+                EXISTS (
+                    SELECT 1 FROM finished_goods_record_items fi
+                    WHERE fi.record_id = r.id
+                      AND (fi.product_name LIKE ? OR fi.product_model LIKE ? OR fi.product_category LIKE ?)
+                )
+                """
+            )
+            params.extend([like, like, like])
+        reason_keyword = issue_reason.strip()
+        if reason_keyword:
+            conditions.append("r.issue_reason LIKE ?")
+            params.append(f"%{reason_keyword}%")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        return where, params
+
+    def _finished_goods_summary(self, conn: sqlite3.Connection, where: str, params: list[Any]) -> dict[str, Any]:
+        rows = conn.execute(
+            f"""
+            SELECT r.business_type, r.status, COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS quantity
+            FROM finished_goods_records r
+            LEFT JOIN finished_goods_record_items i ON i.record_id = r.id
+            {where}
+            GROUP BY r.business_type, r.status
+            """,
+            params,
+        ).fetchall()
+        summary = {
+            "month_shipment_quantity": "0",
+            "month_return_quantity": "0",
+            "month_after_sales_quantity": "0",
+            "draft_count": 0,
+        }
+        for row in rows:
+            quantity = self._format_decimal(Decimal(str(row["quantity"] or 0)))
+            if row["business_type"] == "出货":
+                summary["month_shipment_quantity"] = quantity
+            if row["business_type"] == "退货":
+                summary["month_return_quantity"] = quantity
+            if row["business_type"] == "售后补货":
+                summary["month_after_sales_quantity"] = quantity
+            if row["status"] == "草稿":
+                count_row = conn.execute(f"SELECT COUNT(*) AS count FROM finished_goods_records r {where} AND r.status = '草稿'" if where else "SELECT COUNT(*) AS count FROM finished_goods_records r WHERE r.status = '草稿'", params).fetchone()
+                summary["draft_count"] = int(count_row["count"] if count_row else 0)
+        if not rows:
+            count_row = conn.execute(f"SELECT COUNT(*) AS count FROM finished_goods_records r {where} AND r.status = '草稿'" if where else "SELECT COUNT(*) AS count FROM finished_goods_records r WHERE r.status = '草稿'", params).fetchone()
+            summary["draft_count"] = int(count_row["count"] if count_row else 0)
+        return summary
+
+    def _finished_goods_customer_summary(self, conn: sqlite3.Connection, where: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            f"""
+            SELECT r.customer_name, COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS quantity, COUNT(DISTINCT r.id) AS record_count
+            FROM finished_goods_records r
+            LEFT JOIN finished_goods_record_items i ON i.record_id = r.id
+            {where}
+            GROUP BY r.customer_name
+            ORDER BY quantity DESC, r.customer_name ASC
+            LIMIT 10
+            """,
+            params,
+        ).fetchall()
+        return [{"customer_name": row["customer_name"], "quantity": self._format_decimal(Decimal(str(row["quantity"] or 0))), "record_count": int(row["record_count"])} for row in rows]
+
+    def _finished_goods_product_summary(self, conn: sqlite3.Connection, where: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            f"""
+            SELECT i.product_name, i.product_model, COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS quantity, COUNT(DISTINCT r.id) AS record_count
+            FROM finished_goods_records r
+            JOIN finished_goods_record_items i ON i.record_id = r.id
+            {where}
+            GROUP BY i.product_name, i.product_model
+            ORDER BY quantity DESC, i.product_model ASC
+            LIMIT 10
+            """,
+            params,
+        ).fetchall()
+        return [{"product_name": row["product_name"], "product_model": row["product_model"], "quantity": self._format_decimal(Decimal(str(row["quantity"] or 0))), "record_count": int(row["record_count"])} for row in rows]
+
+    def _finished_goods_reason_summary(self, conn: sqlite3.Connection, where: str, params: list[Any]) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            f"""
+            SELECT r.issue_reason, COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS quantity, COUNT(DISTINCT r.id) AS record_count
+            FROM finished_goods_records r
+            LEFT JOIN finished_goods_record_items i ON i.record_id = r.id
+            {where}
+            GROUP BY r.issue_reason
+            HAVING r.issue_reason <> ''
+            ORDER BY quantity DESC, r.issue_reason ASC
+            LIMIT 10
+            """,
+            params,
+        ).fetchall()
+        return [{"issue_reason": row["issue_reason"], "quantity": self._format_decimal(Decimal(str(row["quantity"] or 0))), "record_count": int(row["record_count"])} for row in rows]
+
     def _get_item_row(self, conn: sqlite3.Connection, item_id: int, for_update: bool = False) -> sqlite3.Row | None:
         lock = " FOR UPDATE" if for_update and self.database.backend == "mysql" else ""
         return conn.execute(
@@ -1139,6 +1600,36 @@ class InventoryStore:
             (movement_id,),
         ).fetchone()
 
+    def _get_finished_goods_record_row(self, conn: sqlite3.Connection, record_id: int):
+        return conn.execute(
+            """
+            SELECT r.id, r.record_no, r.business_type, r.status, r.business_date, r.document_no,
+                   r.customer_name, r.contact_name, r.contact_phone, r.operator, r.remark,
+                   r.issue_reason, r.created_at, r.updated_at,
+                   COUNT(DISTINCT i.id) AS item_count,
+                   COALESCE(SUM(CAST(i.quantity AS DECIMAL(18,4))), 0) AS total_quantity,
+                   COUNT(DISTINCT a.id) AS attachment_count
+            FROM finished_goods_records r
+            LEFT JOIN finished_goods_record_items i ON i.record_id = r.id
+            LEFT JOIN finished_goods_attachments a ON a.record_id = r.id
+            WHERE r.id = ?
+            GROUP BY r.id, r.record_no, r.business_type, r.status, r.business_date, r.document_no,
+                     r.customer_name, r.contact_name, r.contact_phone, r.operator, r.remark,
+                     r.issue_reason, r.created_at, r.updated_at
+            """,
+            (record_id,),
+        ).fetchone()
+
+    def _get_finished_goods_attachment_row(self, conn: sqlite3.Connection, attachment_id: int):
+        return conn.execute(
+            """
+            SELECT id, record_id, filename, stored_filename, created_at
+            FROM finished_goods_attachments
+            WHERE id = ?
+            """,
+            (attachment_id,),
+        ).fetchone()
+
     def _get_bom_for_parent(self, conn: sqlite3.Connection, parent_item_id: int) -> sqlite3.Row | None:
         return conn.execute(
             """
@@ -1184,6 +1675,37 @@ class InventoryStore:
                 for item in materials
             ],
         )
+
+    def _replace_finished_goods_items(self, conn: sqlite3.Connection, record_id: int, items: list[FinishedGoodsRecordItem]) -> None:
+        conn.execute("DELETE FROM finished_goods_record_items WHERE record_id = ?", (record_id,))
+        conn.executemany(
+            """
+            INSERT INTO finished_goods_record_items (
+                record_id, inventory_item_id, product_name, product_model, product_category, quantity, unit, remark
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    record_id,
+                    item.inventory_item_id,
+                    item.product_name,
+                    item.product_model,
+                    item.product_category,
+                    item.quantity,
+                    item.unit,
+                    item.remark,
+                )
+                for item in items
+            ],
+        )
+
+    def _validate_finished_goods_items(self, conn: sqlite3.Connection, record: FinishedGoodsRecord) -> None:
+        for item in record.items:
+            if item.inventory_item_id is None:
+                continue
+            inventory = self._get_item_row(conn, item.inventory_item_id)
+            if inventory is None:
+                raise ValueError("成品存货不存在")
 
     def _validate_bom(self, conn: sqlite3.Connection, bom: BomRecord) -> None:
         root_parent = self._get_item_row(conn, bom.parent_item_id)
@@ -1372,6 +1894,62 @@ class InventoryStore:
             business_date=row["business_date"],
             operator=row["operator"],
             remark=row["remark"],
+            created_at=row["created_at"],
+        )
+
+    def _row_to_finished_goods_record(self, conn: sqlite3.Connection, row, include_items: bool = True) -> FinishedGoodsRecord:
+        return FinishedGoodsRecord(
+            id=row["id"],
+            record_no=row["record_no"],
+            business_type=row["business_type"],
+            status=row["status"],
+            business_date=row["business_date"],
+            document_no=row["document_no"],
+            customer_name=row["customer_name"],
+            contact_name=row["contact_name"],
+            contact_phone=row["contact_phone"],
+            operator=row["operator"],
+            remark=row["remark"],
+            issue_reason=row["issue_reason"],
+            items=self._list_finished_goods_items(conn, int(row["id"])) if include_items else [],
+            total_quantity=self._format_decimal(Decimal(str(row["total_quantity"] or 0))),
+            item_count=int(row["item_count"] or 0),
+            attachment_count=int(row["attachment_count"] or 0),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def _list_finished_goods_items(self, conn: sqlite3.Connection, record_id: int) -> list[FinishedGoodsRecordItem]:
+        rows = conn.execute(
+            """
+            SELECT id, record_id, inventory_item_id, product_name, product_model, product_category, quantity, unit, remark
+            FROM finished_goods_record_items
+            WHERE record_id = ?
+            ORDER BY id ASC
+            """,
+            (record_id,),
+        ).fetchall()
+        return [
+            FinishedGoodsRecordItem(
+                id=row["id"],
+                record_id=row["record_id"],
+                inventory_item_id=row["inventory_item_id"],
+                product_name=row["product_name"],
+                product_model=row["product_model"],
+                product_category=row["product_category"],
+                quantity=row["quantity"],
+                unit=row["unit"],
+                remark=row["remark"],
+            )
+            for row in rows
+        ]
+
+    def _row_to_finished_goods_attachment(self, row) -> FinishedGoodsAttachment:
+        return FinishedGoodsAttachment(
+            id=row["id"],
+            record_id=row["record_id"],
+            filename=row["filename"],
+            stored_filename=row["stored_filename"],
             created_at=row["created_at"],
         )
 

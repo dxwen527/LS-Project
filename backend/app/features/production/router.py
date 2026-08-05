@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import shutil
+import time
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 
 from ...core.database import DatabaseConfig
-from ...core.paths import INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
+from ...core.paths import ATTACHMENT_DIR, INVENTORY_DB_PATH, SUPPLIERS_DB_PATH
 from ...shared.files import safe_filename
 from ...shared.pagination import paginated_payload
 from ..reconciliation.storage import SupplierStore
-from .models import INVENTORY_MOVEMENT_TYPES, INVENTORY_NAMES, INVENTORY_UNITS, SAMPLE_CATEGORIES, SAMPLE_DELIVERY_STATUSES, SAMPLE_MATERIAL_NAMES, SAMPLE_STATUSES, BomRecord, InventoryItem, InventoryMovement, SampleRecord
+from .models import FINISHED_GOODS_BUSINESS_TYPES, FINISHED_GOODS_STATUSES, INVENTORY_MOVEMENT_TYPES, INVENTORY_NAMES, INVENTORY_UNITS, SAMPLE_CATEGORIES, SAMPLE_DELIVERY_STATUSES, SAMPLE_MATERIAL_NAMES, SAMPLE_STATUSES, BomRecord, FinishedGoodsAttachment, FinishedGoodsRecord, InventoryItem, InventoryMovement, SampleRecord
 from .storage import DuplicateBomError, DuplicateInventoryCodeError, InventoryStore
 from .count_router import create_inventory_count_router
 
@@ -52,6 +55,14 @@ def create_production_router(
     @router.get("/inventory-movement-items", dependencies=[Depends(can("nav_production_movements"))])
     def list_inventory_movement_items() -> dict[str, Any]:
         return {"items": _inventory_payloads(inventory_store.list_items(), supplier_store)}
+
+    @router.get("/finished-goods-business-types", dependencies=[Depends(can("nav_production_finished_goods"))])
+    def list_finished_goods_business_types() -> dict[str, Any]:
+        return {"items": list(FINISHED_GOODS_BUSINESS_TYPES)}
+
+    @router.get("/finished-goods-statuses", dependencies=[Depends(can("nav_production_finished_goods"))])
+    def list_finished_goods_statuses() -> dict[str, Any]:
+        return {"items": list(FINISHED_GOODS_STATUSES)}
 
     @router.get("/sample-material-names", dependencies=[Depends(can("nav_production_samples"))])
     def list_sample_material_names() -> dict[str, Any]:
@@ -123,6 +134,82 @@ def create_production_router(
             business_date=business_date,
         )
         return paginated_payload([movement.to_dict() for movement in items], total, page, page_size)
+
+    @router.get("/finished-goods-records", dependencies=[Depends(can("nav_production_finished_goods"))])
+    def list_finished_goods_records(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=100),
+        q: str = "",
+        product: str = "",
+        business_type: str = "",
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        issue_reason: str = "",
+    ) -> dict[str, Any]:
+        items, total, summary, customer_summary, product_summary, reason_summary = inventory_store.list_finished_goods_records_page(
+            page=page,
+            page_size=page_size,
+            query=q,
+            product=product,
+            business_type=business_type,
+            status=status,
+            date_from=date_from,
+            date_to=date_to,
+            issue_reason=issue_reason,
+        )
+        payload = paginated_payload([record.to_dict() for record in items], total, page, page_size)
+        payload.update(
+            {
+                "summary": summary,
+                "customer_summary": customer_summary,
+                "product_summary": product_summary,
+                "reason_summary": reason_summary,
+            }
+        )
+        return payload
+
+    @router.get("/finished-goods-records/customer-names", dependencies=[Depends(can("nav_production_finished_goods"))])
+    def list_finished_goods_customer_names(q: str = "") -> dict[str, Any]:
+        return {"items": inventory_store.list_finished_goods_customer_names(q)}
+
+    @router.get(
+        "/finished-goods-records/export",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_export"))],
+    )
+    def export_finished_goods_records(
+        q: str = "",
+        product: str = "",
+        business_type: str = "",
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        issue_reason: str = "",
+    ) -> Response:
+        rows = inventory_store.list_finished_goods_export_rows(
+            query=q,
+            product=product,
+            business_type=business_type,
+            status=status,
+            date_from=date_from,
+            date_to=date_to,
+            issue_reason=issue_reason,
+        )
+        content = _build_finished_goods_workbook(rows)
+        filename = "finished-goods-records.xlsx"
+        encoded = quote(filename)
+        return Response(
+            content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename={filename}; filename*=UTF-8''{encoded}"},
+        )
+
+    @router.get("/finished-goods-records/{record_id}", dependencies=[Depends(can("nav_production_finished_goods"))])
+    def get_finished_goods_record(record_id: int) -> dict[str, Any]:
+        record = inventory_store.get_finished_goods_record(record_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"record": record.to_dict(), "attachments": [attachment.to_dict() for attachment in inventory_store.list_finished_goods_attachments(record_id)]}
 
     @router.get("/boms/{bom_id}", dependencies=[Depends(can("nav_production_bom"))])
     def get_bom(bom_id: int) -> dict[str, Any]:
@@ -197,6 +284,17 @@ def create_production_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"movement": movement.to_dict()}
 
+    @router.post(
+        "/finished-goods-records",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_save"))],
+    )
+    def create_finished_goods_record(payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            record = inventory_store.create_finished_goods_record(FinishedGoodsRecord.from_dict(payload))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"record": record.to_dict()}
+
     @router.patch(
         "/boms/{bom_id}",
         dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_save"))],
@@ -227,6 +325,45 @@ def create_production_router(
             raise HTTPException(status_code=404, detail="样品登记不存在")
         return {"sample": _sample_payloads([sample], supplier_store)[0]}
 
+    @router.patch(
+        "/finished-goods-records/{record_id}",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_save"))],
+    )
+    def update_finished_goods_record(record_id: int, payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            record = inventory_store.update_finished_goods_record(record_id, FinishedGoodsRecord.from_dict(payload))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if record is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"record": record.to_dict()}
+
+    @router.post(
+        "/finished-goods-records/{record_id}/confirm",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_confirm"))],
+    )
+    def confirm_finished_goods_record(record_id: int) -> dict[str, Any]:
+        try:
+            record = inventory_store.set_finished_goods_status(record_id, "已确认")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if record is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"record": record.to_dict()}
+
+    @router.post(
+        "/finished-goods-records/{record_id}/void",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_void"))],
+    )
+    def void_finished_goods_record(record_id: int) -> dict[str, Any]:
+        try:
+            record = inventory_store.set_finished_goods_status(record_id, "已作废")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if record is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"record": record.to_dict()}
+
     @router.delete(
         "/boms/{bom_id}",
         dependencies=[Depends(can("nav_production_bom")), Depends(can("action_bom_delete"))],
@@ -256,6 +393,77 @@ def create_production_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail="出入库流水不存在")
+        return {"ok": True}
+
+    @router.delete(
+        "/finished-goods-records/{record_id}",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_delete"))],
+    )
+    def delete_finished_goods_record(record_id: int) -> dict[str, bool]:
+        try:
+            deleted = inventory_store.delete_finished_goods_record(record_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"ok": True}
+
+    @router.get(
+        "/finished-goods-records/{record_id}/attachments",
+        dependencies=[Depends(can("nav_production_finished_goods"))],
+    )
+    def list_finished_goods_attachments(record_id: int) -> dict[str, Any]:
+        if inventory_store.get_finished_goods_record(record_id) is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        return {"items": [attachment.to_dict() for attachment in inventory_store.list_finished_goods_attachments(record_id)]}
+
+    @router.post(
+        "/finished-goods-records/{record_id}/attachments",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_attachment"))],
+    )
+    async def upload_finished_goods_attachment(record_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+        if inventory_store.get_finished_goods_record(record_id) is None:
+            raise HTTPException(status_code=404, detail="成品流转记录不存在")
+        if not file.filename:
+            raise HTTPException(status_code=422, detail="请选择要上传的文件")
+        ATTACHMENT_DIR.mkdir(parents=True, exist_ok=True)
+        filename = safe_filename(file.filename)
+        stored_filename = f"finished-goods-{record_id}-{int(time.time() * 1000)}-{filename}"
+        attachment_path = ATTACHMENT_DIR / stored_filename
+        with attachment_path.open("wb") as handle:
+            shutil.copyfileobj(file.file, handle)
+        attachment = inventory_store.save_finished_goods_attachment(
+            FinishedGoodsAttachment(record_id=record_id, filename=filename, stored_filename=stored_filename)
+        )
+        return {"attachment": attachment.to_dict()}
+
+    @router.get(
+        "/finished-goods-records/{record_id}/attachments/{attachment_id}/download",
+        dependencies=[Depends(can("nav_production_finished_goods"))],
+    )
+    def download_finished_goods_attachment(record_id: int, attachment_id: int) -> FileResponse:
+        attachment = next(
+            (item for item in inventory_store.list_finished_goods_attachments(record_id) if item.id == attachment_id),
+            None,
+        )
+        if attachment is None:
+            raise HTTPException(status_code=404, detail="附件不存在")
+        path = ATTACHMENT_DIR / safe_filename(attachment.stored_filename)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="附件文件不存在")
+        return FileResponse(path, media_type="application/octet-stream", filename=attachment.filename)
+
+    @router.delete(
+        "/finished-goods-records/{record_id}/attachments/{attachment_id}",
+        dependencies=[Depends(can("nav_production_finished_goods")), Depends(can("action_finished_goods_attachment"))],
+    )
+    def delete_finished_goods_attachment(record_id: int, attachment_id: int) -> dict[str, bool]:
+        attachment = inventory_store.delete_finished_goods_attachment(record_id, attachment_id)
+        if attachment is None:
+            raise HTTPException(status_code=404, detail="附件不存在")
+        path = ATTACHMENT_DIR / safe_filename(attachment.stored_filename)
+        if path.exists():
+            path.unlink()
         return {"ok": True}
 
     @router.post(
@@ -354,6 +562,76 @@ def _sample_payloads(samples: list[SampleRecord], supplier_store: SupplierStore)
             material.supplier_name = names.get(int(material.supplier_id), "") if material.supplier_id is not None else ""
         payloads.append(sample.to_dict())
     return payloads
+
+
+def _build_finished_goods_workbook(rows: list[dict[str, Any]]) -> bytes:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:  # pragma: no cover - deployment dependency guard
+        raise RuntimeError("缺少openpyxl依赖，无法导出成品流转 Excel") from exc
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "成品流转明细"
+    headers = [
+        "流水号",
+        "业务类型",
+        "状态",
+        "业务日期",
+        "单号",
+        "客户名称",
+        "联系人",
+        "联系电话",
+        "经办人",
+        "售后原因/问题描述",
+        "单据备注",
+        "产品名称",
+        "产品型号/规格",
+        "类别",
+        "数量",
+        "单位",
+        "明细备注",
+    ]
+    sheet.append(headers)
+    for row in rows:
+        sheet.append(
+            [
+                row.get("record_no", ""),
+                row.get("business_type", ""),
+                row.get("status", ""),
+                row.get("business_date", ""),
+                row.get("document_no", ""),
+                row.get("customer_name", ""),
+                row.get("contact_name", ""),
+                row.get("contact_phone", ""),
+                row.get("operator", ""),
+                row.get("issue_reason", ""),
+                row.get("record_remark", ""),
+                row.get("product_name", ""),
+                row.get("product_model", ""),
+                row.get("product_category", ""),
+                _number_or_text(row.get("quantity", "")),
+                row.get("unit", ""),
+                row.get("item_remark", ""),
+            ]
+        )
+    header_fill = PatternFill("solid", fgColor="D7E6F7")
+    for cell in sheet[1]:
+        cell.fill = header_fill
+        cell.font = Font(bold=True, color="1F2937")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    sheet.freeze_panes = "A2"
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(vertical="center", wrap_text=False)
+    for col_idx in range(1, sheet.max_column + 1):
+        width = max(len(str(sheet.cell(row=row_idx, column=col_idx).value or "")) for row_idx in range(1, sheet.max_row + 1))
+        sheet.column_dimensions[get_column_letter(col_idx)].width = min(max(width + 3, 10), 32)
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], quantity: str) -> bytes:

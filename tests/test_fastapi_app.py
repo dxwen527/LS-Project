@@ -1284,6 +1284,120 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(updated.json()["item"]["quantity"], "12")
             self.assertEqual(updated.json()["item"]["remark"], "仅更新基础资料")
 
+    def test_finished_goods_records_track_customer_flow_without_inventory_changes(self):
+        with TemporaryDirectory() as tmpdir:
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            client = TestClient(
+                create_app(
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "成品供应商",
+                    "contact_name": "张三",
+                    "phone": "13800000000",
+                    "address": "深圳",
+                },
+            ).json()["supplier"]
+            inventory = client.post(
+                "/api/production/inventory-items",
+                json={
+                    "name": "ZC",
+                    "code": "ZC-FIN-001",
+                    "specification": "LCM总成",
+                    "supplier_id": supplier["id"],
+                    "unit": "PCS",
+                    "quantity": "30",
+                    "remark": "",
+                },
+            ).json()["item"]
+
+            payload = {
+                "business_type": "出货",
+                "status": "草稿",
+                "business_date": "2026-08-04",
+                "document_no": "SH20260804001",
+                "customer_name": "深圳客户A",
+                "contact_name": "王五",
+                "contact_phone": "13900000000",
+                "operator": "戴晓文",
+                "remark": "首批出货",
+                "issue_reason": "客户项目出货",
+                "items": [
+                    {
+                        "inventory_item_id": inventory["id"],
+                        "product_name": "ZC",
+                        "product_model": "ZC-FIN-001",
+                        "product_category": "总成",
+                        "quantity": "12",
+                        "unit": "PCS",
+                        "remark": "从存货选择",
+                    },
+                    {
+                        "inventory_item_id": None,
+                        "product_name": "LCM",
+                        "product_model": "LCM-MANUAL-001",
+                        "product_category": "模组",
+                        "quantity": "3",
+                        "unit": "PCS",
+                        "remark": "手填型号",
+                    },
+                ],
+            }
+            created = client.post("/api/production/finished-goods-records", json=payload)
+            self.assertEqual(created.status_code, 200)
+            record = created.json()["record"]
+            self.assertEqual(record["total_quantity"], "15")
+            self.assertEqual(record["item_count"], 2)
+            self.assertEqual(record["attachment_count"], 0)
+            self.assertEqual(client.get("/api/production/inventory-items?all=true").json()["items"][0]["quantity"], "30")
+
+            filtered = client.get("/api/production/finished-goods-records?q=深圳客户A&product=MANUAL&business_type=出货")
+            self.assertEqual(filtered.status_code, 200)
+            self.assertEqual(filtered.json()["total"], 1)
+            self.assertEqual(filtered.json()["summary"]["month_shipment_quantity"], "15")
+            self.assertEqual(filtered.json()["summary"]["draft_count"], 1)
+            self.assertEqual(filtered.json()["customer_summary"][0]["customer_name"], "深圳客户A")
+            self.assertIn("LCM-MANUAL-001", [row["product_model"] for row in filtered.json()["product_summary"]])
+            self.assertEqual(filtered.json()["reason_summary"][0]["issue_reason"], "客户项目出货")
+
+            names = client.get("/api/production/finished-goods-records/customer-names?q=客户")
+            self.assertEqual(names.json()["items"], ["深圳客户A"])
+
+            upload = client.post(
+                f"/api/production/finished-goods-records/{record['id']}/attachments",
+                files={"file": ("送货单.txt", b"delivery", "text/plain")},
+            )
+            self.assertEqual(upload.status_code, 200)
+            attachment_id = upload.json()["attachment"]["id"]
+            self.assertEqual(upload.json()["attachment"]["filename"], "送货单.txt")
+            self.assertEqual(len(client.get(f"/api/production/finished-goods-records/{record['id']}/attachments").json()["items"]), 1)
+            download = client.get(f"/api/production/finished-goods-records/{record['id']}/attachments/{attachment_id}/download")
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, b"delivery")
+
+            confirmed = client.post(f"/api/production/finished-goods-records/{record['id']}/confirm")
+            self.assertEqual(confirmed.status_code, 200)
+            self.assertEqual(confirmed.json()["record"]["status"], "已确认")
+            self.assertEqual(client.delete(f"/api/production/finished-goods-records/{record['id']}").status_code, 422)
+
+            exported = client.get("/api/production/finished-goods-records/export?q=客户A")
+            self.assertEqual(exported.status_code, 200)
+            self.assertIn("finished-goods-records", exported.headers["content-disposition"])
+
+            voided = client.post(f"/api/production/finished-goods-records/{record['id']}/void")
+            self.assertEqual(voided.status_code, 200)
+            self.assertEqual(voided.json()["record"]["status"], "已作废")
+            default_list = client.get("/api/production/finished-goods-records").json()
+            self.assertEqual(default_list["total"], 0)
+            self.assertEqual(client.get("/api/production/inventory-items?all=true").json()["items"][0]["quantity"], "30")
+
     def test_bom_management_crud_validates_levels_expands_and_downloads_workbook(self):
         with TemporaryDirectory() as tmpdir:
             suppliers_db = Path(tmpdir) / "suppliers.sqlite3"

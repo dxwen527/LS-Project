@@ -14,11 +14,12 @@ export function firstAccessibleAccountView(user: AccountUser | null): 'users' | 
   return 'permissions';
 }
 
-export function firstAccessibleProductionView(user: AccountUser | null): 'inventory' | 'bom' | 'samples' | 'movements' | 'counts' {
+export function firstAccessibleProductionView(user: AccountUser | null): 'inventory' | 'bom' | 'samples' | 'movements' | 'finishedGoods' | 'counts' {
   if (canAccess(user, 'nav_production_inventory')) return 'inventory';
   if (canAccess(user, 'nav_production_bom')) return 'bom';
   if (canAccess(user, 'nav_production_samples')) return 'samples';
   if (canAccess(user, 'nav_production_movements')) return 'movements';
+  if (canAccess(user, 'nav_production_finished_goods')) return 'finishedGoods';
   return 'counts';
 }
 

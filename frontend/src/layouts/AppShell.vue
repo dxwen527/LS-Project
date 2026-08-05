@@ -32,6 +32,7 @@
           <el-menu-item v-if="can('nav_production_bom')" index="production:bom">BOM管理</el-menu-item>
           <el-menu-item v-if="can('nav_production_samples')" index="production:samples">样品登记</el-menu-item>
           <el-menu-item v-if="can('nav_production_movements')" index="production:movements">出入库管理</el-menu-item>
+          <el-menu-item v-if="can('nav_production_finished_goods')" index="production:finishedGoods">成品流转记录</el-menu-item>
           <el-menu-item v-if="can('nav_production_inventory_count')" index="production:counts">库存盘点</el-menu-item>
         </el-sub-menu>
         <el-sub-menu v-if="showAccounts" index="accounts">
@@ -80,21 +81,21 @@ const props = defineProps<{
   activeModule: 'contract' | 'purchase' | 'production' | 'accounts';
   contractView: 'new' | 'history';
   purchaseView: 'orders' | 'suppliers';
-  productionView: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts';
+  productionView: 'inventory' | 'bom' | 'samples' | 'movements' | 'finishedGoods' | 'counts';
   accountView: 'users' | 'roles' | 'permissions';
 }>();
 
 const emit = defineEmits<{
   navigateContract: [view: 'new' | 'history'];
   navigatePurchase: [view: 'orders' | 'suppliers'];
-  navigateProduction: [view: 'inventory' | 'bom' | 'samples' | 'movements' | 'counts'];
+  navigateProduction: [view: 'inventory' | 'bom' | 'samples' | 'movements' | 'finishedGoods' | 'counts'];
   navigateAccount: [view: 'users' | 'roles' | 'permissions'];
   logout: [];
 }>();
 
 const showContracts = computed(() => can('nav_contract_new') || can('nav_contract_history'));
 const showPurchase = computed(() => can('nav_purchase_orders') || can('nav_reconciliation'));
-const showProduction = computed(() => can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_inventory_count'));
+const showProduction = computed(() => can('nav_production_inventory') || can('nav_production_bom') || can('nav_production_samples') || can('nav_production_movements') || can('nav_production_finished_goods') || can('nav_production_inventory_count'));
 const showAccounts = computed(() => can('nav_accounts_users') || can('nav_accounts_roles') || can('nav_accounts_permissions'));
 const activeKey = computed(() => {
   if (props.activeModule === 'contract') return `contract:${props.contractView}`;
@@ -107,7 +108,7 @@ const activeKey = computed(() => {
 const title = computed(() => {
   if (props.activeModule === 'contract') return props.contractView === 'new' ? '新建加工单' : '历史加工单';
   if (props.activeModule === 'purchase') return props.purchaseView === 'orders' ? '物料采购' : '供应商管理';
-  if (props.activeModule === 'production') return ({ inventory: '存货明细', bom: 'BOM管理', samples: '样品登记', movements: '出入库管理', counts: '库存盘点' } as const)[props.productionView];
+  if (props.activeModule === 'production') return ({ inventory: '存货明细', bom: 'BOM管理', samples: '样品登记', movements: '出入库管理', finishedGoods: '成品流转记录', counts: '库存盘点' } as const)[props.productionView];
   return ({ users: '用户管理', roles: '角色管理', permissions: '权限管理' } as const)[props.accountView];
 });
 
@@ -120,6 +121,7 @@ const subtitle = computed(() => {
       bom: '维护BOM明细和物料层级。',
       samples: '登记样品需求并追踪物料是否到齐。',
       movements: '记录出入库流水并同步更新存货数量。',
+      finishedGoods: '记录成品出货、退货和售后补货台账。',
       counts: '查看实时库存并完成可追溯的库存盘点。'
     } as const)[props.productionView];
   }
@@ -139,6 +141,7 @@ function handleSelect(index: string): void {
   if (index === 'production:bom') emit('navigateProduction', 'bom');
   if (index === 'production:samples') emit('navigateProduction', 'samples');
   if (index === 'production:movements') emit('navigateProduction', 'movements');
+  if (index === 'production:finishedGoods') emit('navigateProduction', 'finishedGoods');
   if (index === 'production:counts') emit('navigateProduction', 'counts');
   if (index === 'accounts:users') emit('navigateAccount', 'users');
   if (index === 'accounts:roles') emit('navigateAccount', 'roles');
