@@ -19,6 +19,7 @@ export interface BomItemSummary {
   name: string;
   code: string;
   specification: string;
+  supplier_id?: number;
   unit: string;
 }
 

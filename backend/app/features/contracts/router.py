@@ -9,8 +9,11 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse
 
-from ...core.paths import ATTACHMENT_DIR, DB_PATH, OUTPUT_DIR, STAMP_IMAGE, SUPPLIER_STAMP_IMAGE, TEMPLATE_DOCX
+from ...core.database import DatabaseConfig
+from ...core.paths import ATTACHMENT_DIR, DB_PATH, INVENTORY_DB_PATH, OUTPUT_DIR, STAMP_IMAGE, SUPPLIER_STAMP_IMAGE, SUPPLIERS_DB_PATH, TEMPLATE_DOCX
 from ...shared.files import safe_filename
+from ..production.storage import InventoryStore
+from ..reconciliation.storage import SupplierStore
 from .generator import generate_docx, output_stem_for_draft
 from .models import GeneratedFiles, OrderAttachment, OrderDraft, OrderRecord
 from .storage import OrderStore
@@ -19,8 +22,15 @@ from .storage import OrderStore
 router = APIRouter(prefix="/contracts", tags=["contracts"])
 
 
-def create_contract_router(store: OrderStore | None = None, require_permission: Callable[[str], Any] | None = None) -> APIRouter:
+def create_contract_router(
+    store: OrderStore | None = None,
+    require_permission: Callable[[str], Any] | None = None,
+    inventory_db_path: Path | DatabaseConfig = INVENTORY_DB_PATH,
+    suppliers_db_path: Path | DatabaseConfig = SUPPLIERS_DB_PATH,
+) -> APIRouter:
     contract_store = store or OrderStore(DB_PATH)
+    inventory_store = InventoryStore(inventory_db_path)
+    supplier_store = SupplierStore(suppliers_db_path)
     module_router = APIRouter(prefix="/contracts", tags=["contracts"])
     can = require_permission or (lambda _: lambda: None)
 
@@ -61,6 +71,66 @@ def create_contract_router(store: OrderStore | None = None, require_permission: 
             "editable": record.draft is not None,
             "message": None if record.draft else "旧记录缺少可编辑草稿，请重新生成后再编辑。",
         }
+
+    @module_router.get("/orders/{order_id}/bom-options", dependencies=[Depends(can("nav_contract_history"))])
+    def list_order_bom_options(
+        order_id: int,
+        page: int = Query(1, ge=1),
+        page_size: int = Query(20, ge=1, le=100),
+        q: str = "",
+    ) -> Any:
+        if contract_store.get_order(order_id) is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        items, total = inventory_store.list_bom_summaries(page=page, page_size=page_size, query=q)
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+    @module_router.put("/orders/{order_id}/bom", dependencies=[Depends(can("nav_contract_history"))])
+    def save_order_bom_link(order_id: int, payload: dict = Body(...)) -> Any:
+        raw_bom_id = payload.get("bom_id")
+        bom_id = int(raw_bom_id) if raw_bom_id not in {None, ""} else None
+        if bom_id is not None and inventory_store.get_bom(bom_id) is None:
+            return JSONResponse({"error": "BOM不存在"}, status_code=404)
+        record = contract_store.set_order_bom(order_id, bom_id)
+        if record is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        return {"record": record.to_dict(), "bom": inventory_store.get_bom(bom_id).to_dict() if bom_id else None}
+
+    @module_router.get("/orders/{order_id}/bom", dependencies=[Depends(can("nav_contract_history"))])
+    def get_order_bom(order_id: int) -> Any:
+        record = contract_store.get_order(order_id)
+        if record is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        if not record.bom_id:
+            return {"bom": None}
+        bom = inventory_store.get_bom(record.bom_id)
+        if bom is None:
+            return {"bom": None}
+        return {"bom": bom.to_dict()}
+
+    @module_router.get("/orders/{order_id}/material-tracking", dependencies=[Depends(can("nav_contract_history"))])
+    def get_order_material_tracking(order_id: int) -> Any:
+        record = contract_store.get_order(order_id)
+        if record is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        items = [_material_tracking_payload(item) for item in contract_store.list_material_tracking_items(order_id)]
+        return {
+            "order_id": order_id,
+            "product_model": record.header.product_model,
+            "quantity": record.header.order_quantity,
+            "bom": None,
+            "items": items,
+            "message": "" if items else "请手动填写需要追踪的物料和数量。",
+        }
+
+    @module_router.put("/orders/{order_id}/material-tracking", dependencies=[Depends(can("nav_contract_history"))])
+    def save_order_material_tracking(order_id: int, payload: dict = Body(...)) -> Any:
+        if contract_store.get_order(order_id) is None:
+            return JSONResponse({"error": "订单不存在"}, status_code=404)
+        try:
+            items = contract_store.replace_material_tracking_items(order_id, payload.get("items", []))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        return {"items": [_material_tracking_payload(item) for item in items]}
 
     @module_router.post("/generate", dependencies=[Depends(can("nav_contract_new"))])
     def generate_order(payload: dict = Body(...)) -> Any:
@@ -215,3 +285,23 @@ def _normalize_attachment_kind(kind: str | None) -> str:
     if normalized not in {"bom", "file"}:
         return "file"
     return normalized
+
+
+def _material_tracking_payload(item: dict[str, Any]) -> dict[str, Any]:
+    quantity = str(item.get("quantity", "") or "")
+    return {
+        "id": item.get("id"),
+        "order_id": item.get("order_id"),
+        "level": 1,
+        "material_name": item.get("material_name", ""),
+        "material_model": item.get("material_model", ""),
+        "supplier_part_number": item.get("supplier_part_number", ""),
+        "supplier_id": None,
+        "supplier_name": item.get("supplier_name", ""),
+        "unit": item.get("unit", "PCS"),
+        "quantity": quantity,
+        "loss_rate": "",
+        "gross_quantity": quantity,
+        "remark": item.get("remark", ""),
+        "created_at": item.get("created_at", ""),
+    }

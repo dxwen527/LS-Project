@@ -66,6 +66,7 @@ export interface OrderRecord {
   order_type: string;
   order_quantity: string;
   delivery_date: string;
+  bom_id: number | null;
   editable?: boolean;
 }
 
@@ -75,6 +76,65 @@ export interface OrderAttachment {
   kind: 'bom' | 'file';
   filename: string;
   created_at: string;
+}
+
+export interface OrderMaterialTrackingItem {
+  id?: number;
+  order_id?: number;
+  level: number;
+  material_name: string;
+  material_model: string;
+  supplier_part_number: string;
+  supplier_id: number | null;
+  supplier_name: string;
+  unit: string;
+  quantity: string;
+  loss_rate: string;
+  gross_quantity: string;
+  remark: string;
+}
+
+export interface OrderMaterialTracking {
+  order_id: number;
+  product_model: string;
+  quantity: string;
+  bom: {
+    id: number;
+    product_model: string;
+    parent_item?: { name: string; code: string; specification: string; unit: string } | null;
+  } | null;
+  items: OrderMaterialTrackingItem[];
+  message: string;
+}
+
+export interface OrderBomOption {
+  id: number;
+  parent_item_id: number;
+  parent_item: { id: number; name: string; code: string; specification: string; unit: string } | null;
+  product_model: string;
+  remark: string;
+  component_count: number;
+  updated_at: string;
+}
+
+export interface OrderBomDetail extends OrderBomOption {
+  components: Array<{
+    id?: number;
+    parent_item_id: number;
+    parent_item?: { id: number; name: string; code: string; specification: string; unit: string } | null;
+    section: string;
+    component_item_id: number;
+    component_item: { id: number; name: string; code: string; specification: string; unit: string } | null;
+    quantity: string;
+    loss_rate: string;
+    remark: string;
+  }>;
+  sections: Array<{
+    section: string;
+    parent_item_id: number;
+    parent_item: { id: number; name: string; code: string; specification: string; unit: string } | null;
+    components: OrderBomDetail['components'];
+  }>;
 }
 
 export interface GenerateResponse {
@@ -147,6 +207,40 @@ export async function loadContractHistory(params: ListParams = {}): Promise<Hist
 
 export async function loadOrderDetail(orderId: number): Promise<OrderDetailResponse> {
   return readJson<OrderDetailResponse>(await fetch(`/api/contracts/orders/${orderId}`));
+}
+
+export async function loadOrderMaterialTracking(orderId: number): Promise<OrderMaterialTracking> {
+  return readJson<OrderMaterialTracking>(await fetch(`/api/contracts/orders/${orderId}/material-tracking`));
+}
+
+export async function saveOrderMaterialTracking(orderId: number, items: OrderMaterialTrackingItem[]): Promise<{ items: OrderMaterialTrackingItem[] }> {
+  return readJson<{ items: OrderMaterialTrackingItem[] }>(
+    await fetch(`/api/contracts/orders/${orderId}/material-tracking`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    })
+  );
+}
+
+export async function loadOrderBom(orderId: number): Promise<{ bom: OrderBomDetail | null }> {
+  return readJson<{ bom: OrderBomDetail | null }>(await fetch(`/api/contracts/orders/${orderId}/bom`));
+}
+
+export async function loadOrderBomOptions(orderId: number, params: ListParams = {}): Promise<{ items: OrderBomOption[]; total: number; page: number; page_size: number }> {
+  return readJson<{ items: OrderBomOption[]; total: number; page: number; page_size: number }>(
+    await fetch(`/api/contracts/orders/${orderId}/bom-options${listQuery(params)}`)
+  );
+}
+
+export async function saveOrderBomLink(orderId: number, bomId: number | null): Promise<{ record: OrderRecord; bom: OrderBomDetail | null }> {
+  return readJson<{ record: OrderRecord; bom: OrderBomDetail | null }>(
+    await fetch(`/api/contracts/orders/${orderId}/bom`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bom_id: bomId })
+    })
+  );
 }
 
 export async function saveOrderWord(

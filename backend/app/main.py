@@ -48,7 +48,15 @@ def create_app(
     account_store = AccountStore(account_database, initial_admin_password or os.getenv("INITIAL_ADMIN_PASSWORD", ""))
     account_router, require_permission, require_any_permission = create_account_router(account_store)
     app.include_router(account_router, prefix="/api")
-    app.include_router(create_contract_router(contract_store or OrderStore(contract_database), require_permission), prefix="/api")
+    app.include_router(
+        create_contract_router(
+            contract_store or OrderStore(contract_database),
+            require_permission,
+            inventory_database,
+            supplier_database,
+        ),
+        prefix="/api",
+    )
     app.include_router(
         create_production_router(
             inventory_database,

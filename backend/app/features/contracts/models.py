@@ -139,6 +139,7 @@ class OrderRecord:
     draft: OrderDraft | None = None
     id: int | None = None
     created_at: str = ""
+    bom_id: int | None = None
 
     def to_dict(self, include_customer: bool = True, include_amount: bool = True) -> dict[str, Any]:
         data = asdict(self)

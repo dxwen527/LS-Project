@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import date
 from decimal import Decimal
@@ -17,6 +18,9 @@ class DuplicateInventoryCodeError(ValueError):
 
 class DuplicateBomError(ValueError):
     pass
+
+
+LS_MODEL_PATTERN = re.compile(r"\bLS[-_ ]*0*(\d+)\b", re.IGNORECASE)
 
 
 ALLOWED_COMPONENTS = {
@@ -358,10 +362,11 @@ class InventoryStore:
                          inventory_items.specification,
                          inventory_items.unit
                 ORDER BY bom_records.updated_at DESC, bom_records.id DESC
-                LIMIT ? OFFSET ?
                 """,
-                [*params, page_size, offset],
+                params,
             ).fetchall()
+            rows = sorted(rows, key=_bom_summary_sort_key)
+            rows = rows[offset : offset + page_size]
             ids = [int(row["id"]) for row in rows]
             sections_by_bom = self._bom_section_summaries(conn, ids)
         items = []
@@ -392,6 +397,31 @@ class InventoryStore:
     def get_bom(self, bom_id: int) -> BomRecord | None:
         with self._connect() as conn:
             row = self._get_bom_row(conn, bom_id)
+            return self._row_to_bom(conn, row) if row else None
+
+    def find_bom_by_product_model(self, product_model: str) -> BomRecord | None:
+        keyword = product_model.strip()
+        if not keyword:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT bom_records.id,
+                       bom_records.parent_item_id,
+                       bom_records.product_model,
+                       bom_records.remark,
+                       bom_records.created_at,
+                       bom_records.updated_at
+                FROM bom_records
+                JOIN inventory_items ON inventory_items.id = bom_records.parent_item_id
+                WHERE bom_records.product_model = ? OR inventory_items.code = ?
+                ORDER BY CASE WHEN bom_records.product_model = ? THEN 0 ELSE 1 END,
+                         bom_records.updated_at DESC,
+                         bom_records.id DESC
+                LIMIT 1
+                """,
+                (keyword, keyword, keyword),
+            ).fetchone()
             return self._row_to_bom(conn, row) if row else None
 
     def create_bom(self, bom: BomRecord) -> BomRecord:
@@ -2014,6 +2044,7 @@ class InventoryStore:
             "name": row["name"],
             "code": row["code"],
             "specification": row["specification"],
+            "supplier_id": row["supplier_id"],
             "unit": row["unit"],
         }
 
@@ -2034,3 +2065,12 @@ class InventoryStore:
             quantity=row["quantity"],
             remark=row["remark"],
         )
+
+
+def _bom_summary_sort_key(row: sqlite3.Row) -> tuple[int, int]:
+    parent_code = str(row["parent_code"] or "")
+    product_model = str(row["product_model"] or "")
+    match = LS_MODEL_PATTERN.search(parent_code) or LS_MODEL_PATTERN.search(product_model)
+    if match:
+        return (0, -int(match.group(1)))
+    return (1, 0)

@@ -238,8 +238,7 @@ def create_production_router(
             content = _build_bom_workbook(bom.to_dict(), expanded, quantity)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        parent = bom.parent_item or {}
-        stem = safe_filename(f"BOM_{parent.get('code') or bom.parent_item_id}_{bom.product_model}") + ".xlsx"
+        stem = _bom_download_filename(bom.to_dict())
         encoded = quote(stem)
         return Response(
             content,
@@ -754,6 +753,19 @@ def _build_bom_workbook(bom: dict[str, Any], expanded: list[dict[str, Any]], qua
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+def _bom_download_filename(bom: dict[str, Any]) -> str:
+    parent = bom.get("parent_item") or {}
+    parent_code = str(parent.get("code") or bom.get("parent_item_id") or "").strip()
+    product_model = str(bom.get("product_model") or "").strip()
+    parts = [parent_code]
+    if product_model and product_model not in parent_code and parent_code not in product_model:
+        parts.append(product_model)
+    stem = safe_filename("BOM_" + "_".join(part for part in parts if part))
+    if len(stem) > 80:
+        stem = stem[:80].rstrip("_- ")
+    return f"{stem or 'BOM'}.xlsx"
 
 
 def _item_label(item: dict[str, Any] | None) -> str:

@@ -744,6 +744,216 @@ class FastApiAppFactoryTest(unittest.TestCase):
             "output_filename": output_filename,
         }
 
+    def test_contract_history_material_tracking_stays_manual_when_bom_model_matches(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            draft = OrderDraft.from_dict(self._draft_payload(order_number="PO-BOM-TRACE"))
+            saved = store.save_order(
+                OrderRecord(
+                    order_number=draft.header.order_number,
+                    total_amount=draft.total_amount,
+                    source_pdf=draft.source_pdf,
+                    header=draft.header,
+                    generated_files=GeneratedFiles(docx="/downloads/trace.docx"),
+                    draft=draft,
+                )
+            )
+            client = TestClient(
+                create_app(
+                    contract_store=store,
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "追踪供应商",
+                    "contact_name": "李四",
+                    "phone": "13900000000",
+                    "address": "深圳市",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+
+            def create_inventory(name: str, code: str) -> dict[str, Any]:
+                return client.post(
+                    "/api/production/inventory-items",
+                    json={
+                        "name": name,
+                        "code": code,
+                        "specification": f"{code}-规格",
+                        "supplier_id": supplier["id"],
+                        "unit": "PCS",
+                        "quantity": "0",
+                        "remark": "",
+                    },
+                ).json()["item"]
+
+            lcm = create_inventory("LCM", "LC043011SBI1")
+            fog = create_inventory("FOG", "FOG-TRACE")
+            cog = create_inventory("COG", "COG-TRACE")
+            pog = create_inventory("POG", "POG-TRACE")
+            bl = create_inventory("BL", "BL-TRACE")
+            fpc = create_inventory("FPC", "FPC-TRACE")
+            lcd = create_inventory("LCD", "LCD-TRACE")
+            ic = create_inventory("IC", "IC-TRACE")
+            bom = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": lcm["id"],
+                    "product_model": "LC043011SBI1",
+                    "remark": "历史加工单追踪BOM",
+                    "components": [
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": fog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "LCM", "parent_item_id": lcm["id"], "component_item_id": bl["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "FOG", "parent_item_id": fog["id"], "component_item_id": cog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "FOG", "parent_item_id": fog["id"], "component_item_id": fpc["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "COG", "parent_item_id": cog["id"], "component_item_id": pog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        {"section": "COG", "parent_item_id": cog["id"], "component_item_id": ic["id"], "quantity": "2", "loss_rate": "5", "remark": ""},
+                        {"section": "POG", "parent_item_id": pog["id"], "component_item_id": lcd["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            )
+            self.assertEqual(bom.status_code, 200)
+
+            response = client.get(f"/api/contracts/orders/{saved.id}/material-tracking")
+
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual(payload["order_id"], saved.id)
+            self.assertIsNone(payload["bom"])
+            self.assertEqual(payload["quantity"], "150")
+            self.assertEqual(payload["items"], [])
+            self.assertEqual(payload["message"], "请手动填写需要追踪的物料和数量。")
+
+    def test_contract_history_manual_bom_link_overrides_model_matching(self):
+        with TemporaryDirectory() as tmpdir:
+            store = OrderStore(Path(tmpdir) / "orders.sqlite3")
+            suppliers_db = Path(tmpdir) / "suppliers.sqlite3"
+            inventory_db = Path(tmpdir) / "inventory.sqlite3"
+            draft = OrderDraft.from_dict(self._draft_payload(order_number="PO-BOM-LINK"))
+            saved = store.save_order(
+                OrderRecord(
+                    order_number=draft.header.order_number,
+                    total_amount=draft.total_amount,
+                    source_pdf=draft.source_pdf,
+                    header=draft.header,
+                    generated_files=GeneratedFiles(docx="/downloads/link.docx"),
+                    draft=draft,
+                )
+            )
+            client = TestClient(
+                create_app(
+                    contract_store=store,
+                    frontend_dist=Path(tmpdir) / "dist",
+                    suppliers_db_path=suppliers_db,
+                    inventory_db_path=inventory_db,
+                )
+            )
+            self._login(client)
+            supplier = client.post(
+                "/api/reconciliation/suppliers",
+                json={
+                    "company_name": "手动关联供应商",
+                    "contact_name": "王五",
+                    "phone": "13700000000",
+                    "address": "深圳市",
+                    "tax_number": "",
+                    "account_number": "",
+                    "bank_branch": "",
+                },
+            ).json()["supplier"]
+
+            def create_inventory(name: str, code: str) -> dict[str, Any]:
+                return client.post(
+                    "/api/production/inventory-items",
+                    json={
+                        "name": name,
+                        "code": code,
+                        "specification": f"{code}-规格",
+                        "supplier_id": supplier["id"],
+                        "unit": "PCS",
+                        "quantity": "0",
+                        "remark": "",
+                    },
+                ).json()["item"]
+
+            auto_lcm = create_inventory("LCM", "LC043011SBI1")
+            manual_lcm = create_inventory("LCM", "MANUAL-LCM")
+            auto_bl = create_inventory("BL", "AUTO-BL")
+            manual_bl = create_inventory("BL", "MANUAL-BL")
+            auto_bom = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": auto_lcm["id"],
+                    "product_model": "LC043011SBI1",
+                    "remark": "自动匹配BOM",
+                    "components": [
+                        {"section": "LCM", "parent_item_id": auto_lcm["id"], "component_item_id": auto_bl["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            ).json()["bom"]
+            manual_bom = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": manual_lcm["id"],
+                    "product_model": "MANUAL-LCM",
+                    "remark": "手动关联BOM",
+                    "components": [
+                        {"section": "LCM", "parent_item_id": manual_lcm["id"], "component_item_id": manual_bl["id"], "quantity": "3", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            ).json()["bom"]
+
+            linked = client.put(f"/api/contracts/orders/{saved.id}/bom", json={"bom_id": manual_bom["id"]})
+            self.assertEqual(linked.status_code, 200)
+            self.assertEqual(linked.json()["record"]["bom_id"], manual_bom["id"])
+            options = client.get(f"/api/contracts/orders/{saved.id}/bom-options?q=MANUAL")
+            self.assertEqual(options.status_code, 200)
+            self.assertEqual(options.json()["items"][0]["id"], manual_bom["id"])
+            linked_detail = client.get(f"/api/contracts/orders/{saved.id}/bom")
+            self.assertEqual(linked_detail.status_code, 200)
+            self.assertEqual(linked_detail.json()["bom"]["id"], manual_bom["id"])
+
+            saved_tracking = client.put(
+                f"/api/contracts/orders/{saved.id}/material-tracking",
+                json={
+                    "items": [
+                        {
+                            "material_name": "LCD",
+                            "material_model": "手填LCD型号",
+                            "supplier_part_number": "MANUAL-LCD-PN",
+                            "supplier_name": "手填供应商",
+                            "quantity": "155",
+                            "unit": "PCS",
+                            "remark": "按实际追踪",
+                        }
+                    ]
+                },
+            )
+            self.assertEqual(saved_tracking.status_code, 200)
+
+            response = client.get(f"/api/contracts/orders/{saved.id}/material-tracking")
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertIsNone(payload["bom"])
+            self.assertEqual(payload["items"][0]["supplier_part_number"], "MANUAL-LCD-PN")
+            self.assertEqual(payload["items"][0]["quantity"], "155")
+            self.assertEqual(payload["items"][0]["supplier_name"], "手填供应商")
+
+            unlinked = client.put(f"/api/contracts/orders/{saved.id}/bom", json={"bom_id": None})
+            self.assertEqual(unlinked.status_code, 200)
+            fallback = client.get(f"/api/contracts/orders/{saved.id}/material-tracking").json()
+            self.assertIsNone(fallback["bom"])
+            self.assertEqual(fallback["items"][0]["material_model"], "手填LCD型号")
+
     def test_reconciliation_status_is_reserved(self):
         with TemporaryDirectory() as tmpdir:
             client = TestClient(create_app(frontend_dist=Path(tmpdir) / "dist"))
@@ -1542,10 +1752,29 @@ class FastApiAppFactoryTest(unittest.TestCase):
             listed = client.get("/api/production/boms")
             self.assertEqual([item["parent_item"]["name"] for item in listed.json()["items"]], ["LCM", "ZC"])
 
+            ls_001 = create_inventory("LCM", "LS-001")
+            ls_010 = create_inventory("LCM", "LS-010")
+            ls_002 = create_inventory("LCM", "LS-002")
+            for item in [ls_001, ls_010, ls_002]:
+                created_ls = client.post(
+                    "/api/production/boms",
+                    json={
+                        "parent_item_id": item["id"],
+                        "product_model": item["code"],
+                        "remark": "LS排序测试",
+                        "components": [
+                            {"section": "LCM", "parent_item_id": item["id"], "component_item_id": fog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                        ],
+                    },
+                )
+                self.assertEqual(created_ls.status_code, 200)
+            ls_list = client.get("/api/production/boms?q=LS-").json()["items"]
+            self.assertEqual([item["parent_item"]["code"] for item in ls_list[:3]], ["LS-010", "LS-002", "LS-001"])
+
             first_page = client.get("/api/production/boms?page=1&page_size=1")
             self.assertEqual(first_page.status_code, 200)
             first_page_payload = first_page.json()
-            self.assertEqual(first_page_payload["total"], 2)
+            self.assertEqual(first_page_payload["total"], 5)
             self.assertEqual(first_page_payload["page"], 1)
             self.assertEqual(first_page_payload["page_size"], 1)
             self.assertEqual(len(first_page_payload["items"]), 1)
@@ -1556,6 +1785,21 @@ class FastApiAppFactoryTest(unittest.TestCase):
             self.assertEqual(downloaded.headers["content-type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             self.assertIn("BOM_ZC-001_LC043011SBI1", downloaded.headers["content-disposition"])
             self.assertTrue(downloaded.content.startswith(b"PK"))
+            repeated_name_item = create_inventory("LCM", "LCM-REPEAT")
+            repeated_bom = client.post(
+                "/api/production/boms",
+                json={
+                    "parent_item_id": repeated_name_item["id"],
+                    "product_model": "LCM-REPEAT",
+                    "remark": "重复命名BOM",
+                    "components": [
+                        {"section": "LCM", "parent_item_id": repeated_name_item["id"], "component_item_id": fog["id"], "quantity": "1", "loss_rate": "0", "remark": ""},
+                    ],
+                },
+            ).json()["bom"]
+            repeated_download = client.get(f"/api/production/boms/{repeated_bom['id']}/download?quantity=1")
+            self.assertIn("BOM_LCM-REPEAT.xlsx", repeated_download.headers["content-disposition"])
+            self.assertNotIn("BOM_LCM-REPEAT_LCM-REPEAT", repeated_download.headers["content-disposition"])
             from openpyxl import load_workbook
 
             workbook = load_workbook(BytesIO(downloaded.content))
